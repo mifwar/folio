@@ -860,7 +860,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                     })
                     let st_fld_txt = v.style(ui.Style { color: .Some(p.subtext), font: ui.Font.sized(12.5, 1) })
                     let st_fld_txt_sel = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, 1) })
-                    let st_fld_cnt = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.0, ui.FACE_TABULAR) })
+                    let st_fld_cnt = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO) })
                     let st_note_row = v.style(ui.Style {
                         bg: .Some(p.mantle),
                         hover_bg: .Some(p.surface0),
