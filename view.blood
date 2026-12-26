@@ -1,14 +1,5 @@
 namespace folio
 
-priv fn folder_accent(folder: str, p: Palette) -> ui.Color {
-    if folder.starts_with("00") { return p.yellow }
-    if folder.starts_with("01") { return p.lavender }
-    if folder.starts_with("02") { return p.green }
-    if folder.starts_with("03") { return p.sapphire }
-    if folder.starts_with("04") { return p.overlay }
-    p.peach
-}
-
 priv fn ph_icon(
     mut v: ui.View<Msg>,
     home: str,
@@ -23,6 +14,41 @@ priv fn ph_icon(
         pt_size: pt,
         tint: .Color { color: color },
     })
+}
+
+priv fn ph_icon_btn(
+    mut v: ui.View<Msg>,
+    home: str,
+    key: str,
+    name: str,
+    pt: f32,
+    icon_color: ui.Color,
+    style: ui.StyleId,
+    move msg: Msg,
+) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, style: style }) { mut v =>
+        v.on_click(move msg)
+        ph_icon(mut v, home, "${key}_ic", name, pt, icon_color)
+    }
+}
+
+priv fn ph_chip_btn(
+    mut v: ui.View<Msg>,
+    home: str,
+    key: str,
+    name: str,
+    label: str,
+    pt: f32,
+    icon_color: ui.Color,
+    box_style: ui.StyleId,
+    txt_style: ui.StyleId,
+    move msg: Msg,
+) {
+    v.row(key, ui.Box { w: .Hug, gap: 5.0, align: .Center, style: box_style }) { mut v =>
+        v.on_click(move msg)
+        ph_icon(mut v, home, "${key}_ic", name, pt, icon_color)
+        v.text("${key}_t", label, txt_style)
+    }
 }
 
 pub fn draw_highlighted_line(
@@ -235,70 +261,59 @@ priv fn draw_editor_pane(
 ) {
     let st_pane = v.style(ui.Style {
         bg: .Some(p.base),
-        border: .Some(if focused { p.lavender } else { p.surface0 }),
-        border_w: if focused { 1.5 } else { 1.0 },
-        pad: ui.Insets.xy(18.0, 10.0),
+        border: .Some(if focused { p.surface1 } else { p.surface0 }),
+        border_w: 1.0,
+        pad: ui.Insets.xy(28.0, 12.0),
         animate: true,
     })
     let st_tab = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        hover_bg: .Some(p.surface0),
+        bg: .Some(p.base),
+        hover_bg: .Some(p.mantle),
         radius: 6.0,
-        color: .Some(p.subtext),
+        color: .Some(p.overlay),
+        hover_color: .Some(p.subtext),
         pad: ui.Insets.xy(8.0, 4.0),
-        font: ui.Font.sized(11.5, 0),
+        font: ui.Font.sized(12.0, 0),
         animate: true,
     })
     let st_tab_sel = v.style(ui.Style {
         bg: .Some(p.surface0),
-        border: .Some(p.lavender),
-        border_w: 1.0,
         radius: 6.0,
-        color: .Some(p.lavender),
-        pad: ui.Insets.xy(8.0, 4.0),
-        font: ui.Font.sized(11.5, 1),
+        color: .Some(p.text),
+        pad: ui.Insets.xy(9.0, 4.0),
+        font: ui.Font.sized(12.0, 1),
         animate: true,
     })
     let st_close = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        hover_bg: .Some(p.surface1),
+        bg: .Some(p.base),
+        hover_bg: .Some(p.surface0),
         radius: 4.0,
         color: .Some(p.overlay),
         pad: ui.Insets.xy(4.0, 2.0),
         font: ui.Font.sized(11.0, 0),
     })
-    let st_title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(25.0, 1), fade_enter: true })
-    let st_crumb = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.0, 1) })
+    let st_title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(24.0, 1), fade_enter: true })
     let st_meta = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.5, 0) })
     let st_hr = v.style(ui.Style { bg: .Some(p.surface0) })
     let st_pill_meta = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        border: .Some(p.surface0),
-        border_w: 1.0,
-        radius: 6.0,
-        color: .Some(p.subtext),
-        pad: ui.Insets.xy(8.0, 3.0),
-        font: ui.Font.sized(11.0, 0),
+        color: .Some(p.overlay),
+        font: ui.Font.sized(11.5, 0),
     })
     let st_pill_tag = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        hover_bg: .Some(p.mauve),
-        border: .Some(p.surface1),
-        hover_border: .Some(p.mauve),
-        border_w: 1.0,
-        radius: 999.0,
-        color: .Some(p.mauve),
-        hover_color: .Some(p.crust),
-        pad: ui.Insets.xy(9.0, 2.5),
-        font: ui.Font.sized(11.0, 1),
+        bg: .Some(p.base),
+        hover_bg: .Some(p.surface0),
+        radius: 5.0,
+        color: .Some(p.lavender),
+        pad: ui.Insets.xy(6.0, 2.0),
+        font: ui.Font.sized(11.5, 0),
         animate: true,
     })
     let st_save_btn = v.style(ui.Style {
-        bg: .Some(p.peach),
-        hover_bg: .Some(p.yellow),
-        radius: 7.0,
-        color: .Some(p.crust),
-        pad: ui.Insets.xy(10.0, 4.5),
+        bg: .Some(p.surface0),
+        hover_bg: .Some(p.surface1),
+        radius: 6.0,
+        color: .Some(p.text),
+        pad: ui.Insets.xy(9.0, 4.0),
         font: ui.Font.sized(11.5, 1),
         animate: true,
     })
@@ -334,7 +349,7 @@ priv fn draw_editor_pane(
                     }
                 }
             }
-            v.button_styled("tab_new_$pane_id", "+", st_tab, Msg.NewBlankNote { pane: pane_id })
+            ph_icon_btn(mut v, s.home, "tab_new_$pane_id", "plus", 12.5, p.subtext, st_tab, Msg.NewBlankNote { pane: pane_id })
             if s.split_pane && !focused {
                 v.button_styled("focus_$pane_id", "Focus", st_close, Msg.SetFocusPane { pane: target_focus })
             }
@@ -349,24 +364,14 @@ priv fn draw_editor_pane(
             let hits = count_query_matches(note.body, s.query)
             let is_dirty = s.dirty_notes.contains(ni)
 
-            let f_accent = folder_accent(note.folder, p)
-            v.row("crumb_$pane_id", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-                ph_icon(mut v, s.home, "ic_cr_$pane_id", "folder-open", 12.0, f_accent)
-                v.text("cr_f_$pane_id", "${note.folder}  /  ${note.title}", st_crumb)
-            }
             v.row("hdr_$pane_id", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
                 v.text("title_${pane_id}_$ni", note.title, st_title)
                 if is_dirty {
                     v.button_styled("save_$pane_id", "Save · ⌘S", st_save_btn, Msg.SaveNote)
                 }
             }
-            v.row("meta_$pane_id", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-                v.row("mpf_w_$pane_id", ui.Box { w: .Hug, align: .Center, style: st_pill_meta }) { mut v =>
-                    v.text("mpf_$pane_id", note.folder, st_pill_meta)
-                }
-                v.row("mpw_w_$pane_id", ui.Box { w: .Hug, align: .Center, style: st_pill_meta }) { mut v =>
-                    v.text("mpw_$pane_id", "$words words · ${mins}m read", st_pill_meta)
-                }
+            v.row("meta_$pane_id", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                v.text("mpw_$pane_id", "${note.folder}  ·  $words words  ·  ${mins}m read", st_pill_meta)
                 let max_t = if note.tags.len() > 5 { 5u64 } else { note.tags.len() }
                 for ti in 0..max_t {
                     let .Some(tg) = note.tags.get_view(ti) else { continue }
@@ -542,23 +547,23 @@ fn draw(s: App, mut v: ui.View<Msg>) {
 
     let st_sidebar = v.style(ui.Style {
         bg: .Some(p.mantle),
-        border: .Some(if sb_focused { p.lavender } else { p.surface0 }),
-        border_w: if sb_focused { 1.5 } else { 1.0 },
+        border: .Some(if sb_focused { p.surface1 } else { p.surface0 }),
+        border_w: 1.0,
         pad: ui.Insets.all(12.0),
         clip_children: true,
         animate: true,
     })
     let st_right = v.style(ui.Style {
         bg: .Some(p.mantle),
-        border: .Some(if in_focused { p.lavender } else { p.surface0 }),
-        border_w: if in_focused { 1.5 } else { 1.0 },
-        pad: ui.Insets.all(12.0),
+        border: .Some(if in_focused { p.surface1 } else { p.surface0 }),
+        border_w: 1.0,
+        pad: ui.Insets.all(14.0),
         clip_children: true,
         animate: true,
     })
-    let st_brand = v.style(ui.Style { color: .Some(p.lavender), font: ui.Font.sized(14.5, 1) })
+    let st_brand = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(13.5, 1) })
     let st_meta = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.5, 0) })
-    let st_section = v.style(ui.Style { color: .Some(p.peach), font: ui.Font.sized(11.0, 1) })
+    let st_section = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(10.5, 1) })
     let st_title = v.style(ui.Style { color: .Some(p.lavender), font: ui.Font.sized(22.0, 1) })
     let st_hr = v.style(ui.Style { bg: .Some(p.surface0) })
 
@@ -585,29 +590,27 @@ fn draw(s: App, mut v: ui.View<Msg>) {
     })
     let st_item_sel = v.style(ui.Style {
         bg: .Some(p.surface0),
-        border: .Some(p.lavender),
-        border_w: 1.0,
-        radius: 7.0,
-        color: .Some(p.lavender),
+        radius: 6.0,
+        color: .Some(p.text),
         pad: ui.Insets.xy(9.0, 5.0),
         font: ui.Font.sized(13.0, 1),
         animate: true,
     })
     let st_chip = v.style(ui.Style {
-        bg: .Some(p.surface0),
-        hover_bg: .Some(p.surface1),
-        pressed_bg: .Some(p.surface2),
+        bg: .Some(p.crust),
+        hover_bg: .Some(p.surface0),
+        pressed_bg: .Some(p.surface1),
         radius: 6.0,
         color: .Some(p.subtext),
-        pad: ui.Insets.xy(8.0, 3.5),
+        pad: ui.Insets.xy(8.0, 4.0),
         font: ui.Font.sized(11.5, 0),
         animate: true,
     })
     let st_chip_sel = v.style(ui.Style {
-        bg: .Some(p.lavender),
+        bg: .Some(p.surface0),
         radius: 6.0,
-        color: .Some(p.crust),
-        pad: ui.Insets.xy(8.0, 3.5),
+        color: .Some(p.text),
+        pad: ui.Insets.xy(8.0, 4.0),
         font: ui.Font.sized(11.5, 1),
         animate: true,
     })
@@ -672,33 +675,40 @@ fn draw(s: App, mut v: ui.View<Msg>) {
         animate: true,
     })
 
+    let st_icon_btn = v.style(ui.Style {
+        bg: .Some(p.crust),
+        hover_bg: .Some(p.surface0),
+        pressed_bg: .Some(p.surface1),
+        radius: 6.0,
+        pad: ui.Insets.xy(7.0, 5.5),
+        animate: true,
+    })
+    let st_icon_btn_sel = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        radius: 6.0,
+        pad: ui.Insets.xy(7.0, 5.5),
+        animate: true,
+    })
+    let st_chip_txt = v.style(ui.Style { color: .Some(p.subtext), font: ui.Font.sized(11.5, 0) })
+    let st_chip_txt_sel = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(11.5, 1) })
     let st_seg_wrap = v.style(ui.Style {
         bg: .Some(p.mantle),
         border: .Some(p.surface0),
         border_w: 1.0,
-        radius: 8.0,
-        pad: ui.Insets.xy(3.0, 2.5),
+        radius: 7.0,
+        pad: ui.Insets.xy(2.0, 2.0),
     })
     let st_brand_pill = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        border: .Some(p.surface0),
-        border_w: 1.0,
-        radius: 7.0,
-        pad: ui.Insets.xy(8.0, 3.0),
+        bg: .Some(p.crust),
+        pad: ui.Insets.xy(4.0, 2.0),
     })
     let st_insp_card = v.style(ui.Style {
-        bg: .Some(p.base),
-        border: .Some(p.surface0),
-        border_w: 1.0,
-        radius: 10.0,
-        pad: ui.Insets.all(10.0),
+        bg: .Some(p.mantle),
+        pad: ui.Insets.xy(0.0, 4.0),
     })
     let st_count_badge = v.style(ui.Style {
-        bg: .Some(p.surface0),
-        radius: 999.0,
-        color: .Some(p.subtext),
-        pad: ui.Insets.xy(6.0, 1.5),
-        font: ui.Font.sized(10.5, 1),
+        color: .Some(p.overlay),
+        font: ui.Font.sized(10.5, 0),
     })
 
     let filtered = filter_notes(s.vault.notes.view_of(), s.query, s.folder)
@@ -709,9 +719,10 @@ fn draw(s: App, mut v: ui.View<Msg>) {
         // UNIFIED MACOS TITLEBAR
         v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, justify: .SpaceBetween, align: .Center, style: st_topbar }) { mut v =>
             v.row("tb_l", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                v.button_styled("btn_sb", if s.show_sidebar && !s.zoomed { "◧" } else { "◨" }, st_chip, Msg.ToggleSidebar)
-                v.button_styled("btn_back", "‹", st_chip, Msg.NavBack)
-                v.button_styled("btn_fwd", "›", st_chip, Msg.NavForward)
+                let sb_on = s.show_sidebar && !s.zoomed
+                ph_icon_btn(mut v, s.home, "btn_sb", "sidebar-simple", 14.0, if sb_on { p.lavender } else { p.subtext }, st_icon_btn, Msg.ToggleSidebar)
+                ph_icon_btn(mut v, s.home, "btn_back", "caret-left", 13.0, p.subtext, st_icon_btn, Msg.NavBack)
+                ph_icon_btn(mut v, s.home, "btn_fwd", "caret-right", 13.0, p.subtext, st_icon_btn, Msg.NavForward)
                 v.row("brand_w", ui.Box { w: .Hug, gap: 6.0, align: .Center, style: st_brand_pill }) { mut v =>
                     ph_icon(mut v, s.home, "ic_brand", "book-open-text", 14.0, p.lavender)
                     v.text("brand", "folio", st_brand)
@@ -720,20 +731,23 @@ fn draw(s: App, mut v: ui.View<Msg>) {
 
             v.row("tb_mid", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 v.row("vm_seg", ui.Box { w: .Hug, gap: 2.0, align: .Center, style: st_seg_wrap }) { mut v =>
-                    v.button_styled("vm_prev", "Preview", if cur_vm == .Preview { st_chip_sel } else { st_chip }, Msg.SetViewMode { mode: .Preview })
-                    v.button_styled("vm_split", "Split", if cur_vm == .Split { st_chip_sel } else { st_chip }, Msg.SetViewMode { mode: .Split })
-                    v.button_styled("vm_edit", "Edit", if cur_vm == .Edit { st_chip_sel } else { st_chip }, Msg.SetViewMode { mode: .Edit })
+                    let p_sel = cur_vm == .Preview
+                    let s_sel = cur_vm == .Split
+                    let e_sel = cur_vm == .Edit
+                    ph_chip_btn(mut v, s.home, "vm_prev", "eye", "Preview", 13.0, if p_sel { p.lavender } else { p.overlay }, if p_sel { st_chip_sel } else { st_chip }, if p_sel { st_chip_txt_sel } else { st_chip_txt }, Msg.SetViewMode { mode: .Preview })
+                    ph_chip_btn(mut v, s.home, "vm_split", "columns", "Split", 13.0, if s_sel { p.lavender } else { p.overlay }, if s_sel { st_chip_sel } else { st_chip }, if s_sel { st_chip_txt_sel } else { st_chip_txt }, Msg.SetViewMode { mode: .Split })
+                    ph_chip_btn(mut v, s.home, "vm_edit", "code", "Edit", 13.0, if e_sel { p.lavender } else { p.overlay }, if e_sel { st_chip_sel } else { st_chip }, if e_sel { st_chip_txt_sel } else { st_chip_txt }, Msg.SetViewMode { mode: .Edit })
                 }
-                v.button_styled("btn_sp", if s.split_pane { "2 Panes" } else { "Split Pane" }, if s.split_pane { st_chip_sel } else { st_chip }, Msg.ToggleSplitPane)
+                ph_chip_btn(mut v, s.home, "btn_sp", "split-horizontal", if s.split_pane { "2 Panes" } else { "Split" }, 13.0, if s.split_pane { p.lavender } else { p.overlay }, if s.split_pane { st_chip_sel } else { st_chip }, if s.split_pane { st_chip_txt_sel } else { st_chip_txt }, Msg.ToggleSplitPane)
             }
 
-            v.row("tb_r", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                v.button_styled("btn_zoom", if s.zoomed { "Unzoom" } else { "Zen" }, if s.zoomed { st_chip_sel } else { st_chip }, Msg.ToggleZoom)
-                ph_icon(mut v, s.home, "ic_pal", "palette", 14.0, p.mauve)
-                v.button_styled("btn_theme", theme_display_name(s.theme), st_chip, Msg.ToggleTheme)
-                v.button_styled("btn_vim", if s.vim_mode { "VIM" } else { "STD" }, if s.vim_mode { st_pill_green } else { st_chip }, Msg.ToggleVim)
-                v.button_styled("btn_help", "?", if s.show_help { st_chip_sel } else { st_chip }, Msg.ToggleHelp)
-                v.button_styled("btn_insp", if s.show_inspector && !s.zoomed { "◨" } else { "◧" }, st_chip, Msg.ToggleInspector)
+            v.row("tb_r", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                ph_icon_btn(mut v, s.home, "btn_zoom", "arrows-out-simple", 14.0, if s.zoomed { p.lavender } else { p.subtext }, if s.zoomed { st_icon_btn_sel } else { st_icon_btn }, Msg.ToggleZoom)
+                ph_chip_btn(mut v, s.home, "btn_theme", "palette", theme_display_name(s.theme), 13.0, p.subtext, st_chip, st_chip_txt, Msg.ToggleTheme)
+                v.button_styled("btn_vim", if s.vim_mode { "VIM" } else { "STD" }, if s.vim_mode { st_chip_sel } else { st_chip }, Msg.ToggleVim)
+                ph_icon_btn(mut v, s.home, "btn_help", "keyboard", 14.0, if s.show_help { p.lavender } else { p.subtext }, if s.show_help { st_icon_btn_sel } else { st_icon_btn }, Msg.ToggleHelp)
+                let in_on = s.show_inspector && !s.zoomed
+                ph_icon_btn(mut v, s.home, "btn_insp", "graph", 14.0, if in_on { p.lavender } else { p.subtext }, st_icon_btn, Msg.ToggleInspector)
             }
         }
 
@@ -771,17 +785,15 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                         bg: .Some(p.mantle),
                         hover_bg: .Some(p.surface0),
                         radius: 6.0,
-                        color: .Some(p.peach),
+                        color: .Some(p.subtext),
                         pad: ui.Insets.xy(6.0, 4.0),
                         font: ui.Font.sized(12.5, 1),
                         animate: true,
                     })
                     let st_folder_sel = v.style(ui.Style {
                         bg: .Some(p.surface0),
-                        border: .Some(p.peach),
-                        border_w: 1.0,
                         radius: 6.0,
-                        color: .Some(p.peach),
+                        color: .Some(p.text),
                         pad: ui.Insets.xy(6.0, 4.0),
                         font: ui.Font.sized(12.5, 1),
                         animate: true,
@@ -802,7 +814,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                             if row.is_folder {
                                 let is_open = s.expanded.contains(row.folder) || !s.folder.is_empty()
                                 let icon_name = if is_open { "folder-open" } else { "folder" }
-                                let f_col = folder_accent(row.folder, p)
+                                let f_col = if is_cursor { p.lavender } else { p.overlay }
                                 let lbl = "${row.folder}  (${row.count})"
                                 v.row("fldr_$i", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
                                     ph_icon(mut v, s.home, "ic_fld_$i", icon_name, 14.0, f_col)
