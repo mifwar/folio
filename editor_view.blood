@@ -238,10 +238,11 @@ priv fn draw_inline_editor(
             v.rect("ebar_${pane_id}_${note_idx}_$i", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 22.0 }, style: if is_cur { st_bar_cur } else { st_bar_idle } })
             v.text_box("elno_${pane_id}_${note_idx}_$i", "${i + 1}", .Fixed { pt: 28.0 }, .Hug, if is_cur { st_lno_cur } else { st_lno })
             if is_cur && !is_insert {
-                let col = clamp_normal_col(cursor_col, ln.len())
-                let pre: str = if ln.len() > 0 { "${ln[0..col]}" } else { "" }
-                let ch_under: str = if ln.len() > 0 { "${ln[col..col + 1]}" } else { " " }
-                let suf: str = if col + 1 < ln.len() { "${ln[col + 1..ln.len()]}" } else { "" }
+                let col = utf8_floor(ln, clamp_normal_col(cursor_col, ln.len()))
+                let col_end = utf8_next(ln, col)
+                let pre: str = if col > 0 { "${ln[0..col]}" } else { "" }
+                let ch_under: str = if col < col_end { "${ln[col..col_end]}" } else { " " }
+                let suf: str = if col_end < ln.len() { "${ln[col_end..ln.len()]}" } else { "" }
                 let cc = caret_color
                 v.row("cur_n_${pane_id}_${note_idx}_$i", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, gap: 0.0, align: .Center, style: st_cur_row }) { mut v =>
                     if !pre.is_empty() {

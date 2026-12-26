@@ -209,6 +209,24 @@ priv fn active_line_text(s: App) -> str {
     lines.get_cloned(li) ?? ""
 }
 
+pub fn utf8_floor(s: str, idx: u64) -> u64 {
+    if idx >= s.len() { return s.len() }
+    let i = idx
+    while i > 0 && (s.byte(i) & 0xC0u8) == 0x80u8 {
+        i -= 1
+    }
+    i
+}
+
+pub fn utf8_next(s: str, idx: u64) -> u64 {
+    if idx >= s.len() { return s.len() }
+    let i = idx + 1
+    while i < s.len() && (s.byte(i) & 0xC0u8) == 0x80u8 {
+        i += 1
+    }
+    i
+}
+
 priv fn clamp_normal_col(col: u64, len: u64) -> u64 {
     if len == 0 { return 0 }
     if col >= len { len - 1 } else { col }
@@ -327,7 +345,7 @@ priv fn count_query_matches(body: str, query: str) -> u64 {
 
 priv fn truncate_crumb(s: str, max_len: u64) -> str {
     if s.len() <= max_len { return s.clone() }
-    let start = s.len() - max_len
+    let start = utf8_floor(s, s.len() - max_len)
     let tail: str = "${s[start..s.len()]}"
     "…$tail"
 }

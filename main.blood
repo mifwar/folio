@@ -179,8 +179,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         if s.editor_line >= lines.len() { return }
                         let ln = lines.get_cloned(s.editor_line) ?? ""
                         if ln.is_empty() { return }
-                        let del_col = clamp_normal_col(s.editor_col, ln.len())
-                        let del_end = if del_col + cnt <= ln.len() { del_col + cnt } else { ln.len() }
+                        let del_col = utf8_floor(ln, clamp_normal_col(s.editor_col, ln.len()))
+                        let del_end = del_col
+                        for _ in 0..cnt {
+                            del_end = utf8_next(ln, del_end)
+                        }
                         push_undo(mut s, ni)
                         let pre: str = "${ln[0..del_col]}"
                         let suf: str = "${ln[del_end..ln.len()]}"
@@ -528,7 +531,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                                 for i in 0..lines.len() {
                                     let .Some(l) = lines.get_cloned(i) else { continue }
                                     if i == cur_li {
-                                        let split_at = if s.editor_col <= l.len() { s.editor_col } else { l.len() }
+                                        let split_at = utf8_floor(l, if s.editor_col <= l.len() { s.editor_col } else { l.len() })
                                         let left: str = "${l[0..split_at]}"
                                         let right: str = "${l[split_at..l.len()]}"
                                         out.push(move left)
