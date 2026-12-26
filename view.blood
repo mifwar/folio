@@ -1,5 +1,21 @@
 namespace folio
 
+priv fn ph_icon(
+    mut v: ui.View<Msg>,
+    home: str,
+    key: str,
+    name: str,
+    pt: f32,
+    color: ui.Color,
+) {
+    let path = "$home/.config/folio/icons/$name.svg"
+    v.icon(key, path, ui.Size { w: pt, h: pt }, ui.IconSpec {
+        kind: .File,
+        pt_size: pt,
+        tint: .Color { color: color },
+    })
+}
+
 pub fn draw_highlighted_line(
     mut v: ui.View<Msg>,
     key: str,
@@ -632,6 +648,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                 v.button_styled("btn_sb", if s.show_sidebar && !s.zoomed { "◧" } else { "◨" }, st_chip, Msg.ToggleSidebar)
                 v.button_styled("btn_back", "‹", st_chip, Msg.NavBack)
                 v.button_styled("btn_fwd", "›", st_chip, Msg.NavForward)
+                ph_icon(mut v, s.home, "ic_brand", "book-open-text", 15.0, p.lavender)
                 v.text("brand", "folio", st_brand)
             }
 
@@ -644,6 +661,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
 
             v.row("tb_r", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 v.button_styled("btn_zoom", if s.zoomed { "Unzoom" } else { "Zen" }, if s.zoomed { st_chip_sel } else { st_chip }, Msg.ToggleZoom)
+                ph_icon(mut v, s.home, "ic_pal", "palette", 14.0, p.mauve)
                 v.button_styled("btn_theme", theme_display_name(s.theme), st_chip, Msg.ToggleTheme)
                 v.button_styled("btn_vim", if s.vim_mode { "VIM" } else { "STD" }, if s.vim_mode { st_pill_green } else { st_chip }, Msg.ToggleVim)
                 v.button_styled("btn_help", "?", if s.show_help { st_chip_sel } else { st_chip }, Msg.ToggleHelp)
@@ -658,7 +676,10 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                 v.spring_size()
                 if s.show_sidebar && !s.zoomed {
                     v.row("sb_hdr", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                        v.text("sb_lbl", "VAULT", st_section)
+                        v.row("sb_hdr_l", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                            ph_icon(mut v, s.home, "ic_sb_v", "magnifying-glass", 12.0, p.peach)
+                            v.text("sb_lbl", "VAULT", st_section)
+                        }
                         v.text("count", "${filtered.len()} / ${s.vault.notes.len()}", st_meta)
                     }
 
@@ -712,15 +733,22 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                             let is_cursor = i == s.sidebar_row
                             if row.is_folder {
                                 let is_open = s.expanded.contains(row.folder) || !s.folder.is_empty()
-                                let icon = if is_open { "▾" } else { "▸" }
-                                let lbl = "$icon  ${row.folder}  (${row.count})"
-                                v.button_box("fld_$i", lbl, .Fill, .Hug, if is_cursor { st_folder_sel } else { st_folder }, Msg.ToggleFolder { folder: row.folder.clone() })
+                                let icon_name = if is_open { "folder-open" } else { "folder" }
+                                let lbl = "${row.folder}  (${row.count})"
+                                v.row("fldr_$i", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                                    ph_icon(mut v, s.home, "ic_fld_$i", icon_name, 14.0, p.peach)
+                                    v.button_box("fld_$i", lbl, .Fill, .Hug, if is_cursor { st_folder_sel } else { st_folder }, Msg.ToggleFolder { folder: row.folder.clone() })
+                                }
                             } else {
                                 let ni = row.note_idx
                                 let .Some(note) = s.vault.notes.get_view(ni) else { continue }
                                 let is_sel = ni == cur_ni || is_cursor
+                                let f_col = if is_sel { p.lavender } else { p.overlay }
                                 if searching {
-                                    v.button_box("n_$ni", note.title, .Fill, .Hug, if is_sel { st_item_sel } else { st_item }, Msg.SelectNote { idx: ni })
+                                    v.row("sr_$ni", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                                        ph_icon(mut v, s.home, "ic_sn_$ni", "file-text", 13.0, f_col)
+                                        v.button_box("n_$ni", note.title, .Fill, .Hug, if is_sel { st_item_sel } else { st_item }, Msg.SelectNote { idx: ni })
+                                    }
                                 } else {
                                     v.row("tr_$ni", ui.Box { w: .Fill, gap: 0.0, align: .Center }) { mut v =>
                                         v.rect("tp_$ni", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 28.0 } })
@@ -734,6 +762,8 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                                         }
                                         v.rect("th_$ni", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 1.0 }, style: st_tree_line })
                                         v.rect("tg_$ni", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 28.0 } })
+                                        ph_icon(mut v, s.home, "ic_fn_$ni", "file-text", 13.0, f_col)
+                                        v.rect("tg2_$ni", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 28.0 } })
                                         v.button_box("n_$ni", note.title, .Fill, .Hug, if is_sel { st_item_sel } else { st_item }, Msg.SelectNote { idx: ni })
                                     }
                                 }
@@ -802,7 +832,10 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                     let .Some(note) = s.vault.notes.get_view(cur_ni) else { return }
                     let bl_count = note.backlinks.len()
 
-                    v.text("bl_hdr", "BACKLINKS ($bl_count)", st_section)
+                    v.row("bl_hrow", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                        ph_icon(mut v, s.home, "ic_bl", "arrow-bend-up-left", 12.0, p.peach)
+                        v.text("bl_hdr", "BACKLINKS ($bl_count)", st_section)
+                    }
                     if bl_count == 0 {
                         v.text("bl_none", "No backlinks", st_meta)
                     } else {
@@ -814,7 +847,10 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                         }
                     }
 
-                    v.text("ol_hdr", "LINKS (${note.links.len()})", st_section)
+                    v.row("ol_hrow", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                        ph_icon(mut v, s.home, "ic_ol", "link", 12.0, p.peach)
+                        v.text("ol_hdr", "LINKS (${note.links.len()})", st_section)
+                    }
                     if note.links.len() == 0 {
                         v.text("ol_none", "No outgoing links", st_meta)
                     } else {
@@ -826,7 +862,10 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                         }
                     }
 
-                    v.text("tg_hdr", "TAGS (${note.tags.len()})", st_section)
+                    v.row("tg_hrow", ui.Box { w: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                        ph_icon(mut v, s.home, "ic_tg", "tag", 12.0, p.peach)
+                        v.text("tg_hdr", "TAGS (${note.tags.len()})", st_section)
+                    }
                     if note.tags.len() == 0 {
                         v.text("tg_none", "No tags", st_meta)
                     } else {
