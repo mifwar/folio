@@ -148,7 +148,7 @@ priv fn editor_field_id(pane_id: u8, mode: ViewMode, note_idx: u64, line_idx: u6
         .child("panes_area")
         .child("pane_$pane_id")
     match mode {
-        .Preview => base.child("sc_p_$pane_id").child("il_${pane_id}_${note_idx}_$line_idx")
+        .Preview => base.child("sc_p_$pane_id").child("sc_p_col_$pane_id").child("il_${pane_id}_${note_idx}_$line_idx")
         .Edit => base.child("sc_e_$pane_id").child("ed_${pane_id}_${note_idx}_$line_idx").child("ef_${pane_id}_${note_idx}_$line_idx")
         .Split => base.child("sp_$pane_id").child("sp_e_$pane_id").child("ed_${pane_id}_${note_idx}_$line_idx").child("ef_${pane_id}_${note_idx}_$line_idx")
     }
@@ -325,6 +325,7 @@ priv fn inline_field_id(pane_id: u8, note_idx: u64, line_idx: u64) -> ui.Id {
         .child("panes_area")
         .child("pane_$pane_id")
         .child("sc_p_$pane_id")
+        .child("sc_p_col_$pane_id")
         .child("il_${pane_id}_${note_idx}_$line_idx")
 }
 

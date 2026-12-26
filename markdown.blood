@@ -217,26 +217,36 @@ pub fn draw_rich_markdown(
         color: .Some(p.green),
         bg: .Some(p.crust),
         hover_bg: .Some(p.mantle),
-        radius: 4.0,
-        pad: ui.Insets.xy(10.0, 3.0),
-        font: ui.Font.sized(12.5, 0),
+        radius: 5.0,
+        pad: ui.Insets.xy(12.0, 4.0),
+        font: ui.Font.sized(12.5, ui.FACE_MONO),
     })
     let st_cell = v.style(ui.Style {
         bg: .Some(p.base),
         border: .Some(p.surface0),
         border_w: 1.0,
         color: .Some(p.text),
-        pad: ui.Insets.xy(10.0, 5.0),
+        pad: ui.Insets.xy(10.0, 6.0),
         font: ui.Font.sized(13.0, 0),
     })
-    let st_cell_hdr = v.style(ui.Style {
+    let st_cell_alt = v.style(ui.Style {
         bg: .Some(p.mantle),
         border: .Some(p.surface0),
         border_w: 1.0,
-        color: .Some(p.lavender),
+        color: .Some(p.text),
         pad: ui.Insets.xy(10.0, 6.0),
+        font: ui.Font.sized(13.0, 0),
+    })
+    let st_cell_hdr = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        border: .Some(p.surface1),
+        border_w: 1.0,
+        color: .Some(p.lavender),
+        pad: ui.Insets.xy(10.0, 6.5),
         font: ui.Font.sized(13.0, 1),
     })
+    let st_h2_bar = v.style(ui.Style { bg: .Some(p.peach), radius: 2.0 })
+    let st_q_bar = v.style(ui.Style { bg: .Some(p.lavender), radius: 2.0 })
     let st_hr = v.style(ui.Style { bg: .Some(p.surface0) })
     let st_add = v.style(ui.Style {
         bg: .Some(p.base),
@@ -294,7 +304,7 @@ pub fn draw_rich_markdown(
             let end_c = if trimmed.ends_with("|") && trimmed.len() > 1 { trimmed.len() - 1 } else { trimmed.len() }
             let inner: str = "${trimmed[1..end_c]}"
             let cols = inner.split("|")
-            let c_style = if is_hdr { st_cell_hdr } else { st_cell }
+            let c_style = if is_hdr { st_cell_hdr } else if i % 2 == 0 { st_cell } else { st_cell_alt }
             v.row(k, ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
                 for ci in 0..cols.len() {
                     let .Some(c) = cols.get_view(ci) else { continue }
@@ -324,12 +334,18 @@ pub fn draw_rich_markdown(
         }
         if trimmed.starts_with("# ") {
             let txt: str = "${trimmed[2..trimmed.len()]}"
-            v.button_box(k, txt, .Fill, .Hug, st_h1, Msg.StartInlineEdit { pane: pane_id, note_idx: note_idx, line_idx: i })
+            v.col(k, ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                v.button_box("${k}_t", txt, .Fill, .Hug, st_h1, Msg.StartInlineEdit { pane: pane_id, note_idx: note_idx, line_idx: i })
+                v.rect("${k}_u", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
+            }
             continue
         }
         if trimmed.starts_with("## ") {
             let txt: str = "${trimmed[3..trimmed.len()]}"
-            v.button_box(k, txt, .Fill, .Hug, st_h2, Msg.StartInlineEdit { pane: pane_id, note_idx: note_idx, line_idx: i })
+            v.row(k, ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                v.rect("${k}_b", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 18.0 }, style: st_h2_bar })
+                v.button_box("${k}_t", txt, .Fill, .Hug, st_h2, Msg.StartInlineEdit { pane: pane_id, note_idx: note_idx, line_idx: i })
+            }
             continue
         }
         if trimmed.starts_with("### ") {
@@ -339,7 +355,10 @@ pub fn draw_rich_markdown(
         }
         if trimmed.starts_with("> ") {
             let txt: str = "${trimmed[2..trimmed.len()]}"
-            v.button_box(k, txt, .Fill, .Hug, st_quote, Msg.StartInlineEdit { pane: pane_id, note_idx: note_idx, line_idx: i })
+            v.row(k, ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                v.rect("${k}_b", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 24.0 }, style: st_q_bar })
+                v.button_box("${k}_t", txt, .Fill, .Hug, st_quote, Msg.StartInlineEdit { pane: pane_id, note_idx: note_idx, line_idx: i })
+            }
             continue
         }
 
