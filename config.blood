@@ -1,0 +1,145 @@
+namespace folio
+
+pub struct KeyConfig {
+    pub path: str
+    pub theme: str
+    pub escape_seq: str
+    pub move_down: u32
+    pub move_up: u32
+    pub enter_insert: u32
+    pub new_line_below: u32
+    pub delete_line: u32
+    pub cycle_view: u32
+    pub toggle_theme: u32
+    pub toggle_zoom: u32
+    pub search: u32
+    pub help: u32
+    pub reload: u32
+}
+
+pub fn default_key_config(path: str) -> KeyConfig {
+    KeyConfig {
+        path: path.clone(),
+        theme: "mocha",
+        escape_seq: "jk",
+        move_down: 'j',
+        move_up: 'k',
+        enter_insert: 'i',
+        new_line_below: 'o',
+        delete_line: 'x',
+        cycle_view: 'e',
+        toggle_theme: 't',
+        toggle_zoom: 'z',
+        search: '/',
+        help: '?',
+        reload: 'r',
+    }
+}
+
+priv fn default_config_text() -> str {
+    "# Folio custom config & keybindings\n# Edit this file and press r (or ⌘R) in Folio to reload live.\n\n# Colorscheme: mocha | tokyonight | gruvbox | nord | rosepine | latte\ntheme = mocha\n\n# Two-key sequence to exit INSERT mode (e.g. jk, jj, fd, or empty to disable)\nescape_seq = jk\n\n# NORMAL mode single-key bindings\nmove_down = j\nmove_up = k\nenter_insert = i\nnew_line_below = o\ndelete_line = x\ncycle_view = e\ntoggle_theme = t\ntoggle_zoom = z\nsearch = /\nhelp = ?\nreload = r\n"
+}
+
+priv fn first_codepoint(s: str, fallback: u32) -> u32 {
+    let t = s.trim()
+    if t.is_empty() { return fallback }
+    t.byte(0).to_u32()
+}
+
+pub fn load_key_config(home: str) -> KeyConfig needs { std.sys.Fs } {
+    let dir = "$home/.config/folio"
+    let path = "$dir/keybindings.conf"
+    let cfg = default_key_config(path)
+
+    let raw: Option<str> = try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+
+    let text = match move raw {
+        .Some(t) => move t
+        .None => {
+            let _: bool = try {
+                std.sys.Fs.make_dir_all(dir)?
+                std.sys.write_text(path, default_config_text())?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            return cfg
+        }
+    }
+
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let .Some(ln) = lines.get_view(i) else { continue }
+        let t = ln.trim()
+        if t.is_empty() || t.starts_with("#") { continue }
+        let eq: Option<u64> = try {
+            .Some(t.find("=")?)
+        } catch {
+            std.NotFound { .. } => .None
+        }
+        if eq is .Some(pos) {
+            let k = t[0..pos].trim()
+            let val = t[pos + 1..t.len()].trim()
+            if k == "theme" || k == "colorscheme" { cfg.theme = normalize_theme(val) }
+            else if k == "escape_seq" { cfg.escape_seq = val.clone() }
+            else if k == "move_down" { cfg.move_down = first_codepoint(val, cfg.move_down) }
+            else if k == "move_up" { cfg.move_up = first_codepoint(val, cfg.move_up) }
+            else if k == "enter_insert" { cfg.enter_insert = first_codepoint(val, cfg.enter_insert) }
+            else if k == "new_line_below" { cfg.new_line_below = first_codepoint(val, cfg.new_line_below) }
+            else if k == "delete_line" { cfg.delete_line = first_codepoint(val, cfg.delete_line) }
+            else if k == "cycle_view" { cfg.cycle_view = first_codepoint(val, cfg.cycle_view) }
+            else if k == "toggle_theme" { cfg.toggle_theme = first_codepoint(val, cfg.toggle_theme) }
+            else if k == "toggle_zoom" { cfg.toggle_zoom = first_codepoint(val, cfg.toggle_zoom) }
+            else if k == "search" { cfg.search = first_codepoint(val, cfg.search) }
+            else if k == "help" { cfg.help = first_codepoint(val, cfg.help) }
+            else if k == "reload" { cfg.reload = first_codepoint(val, cfg.reload) }
+        }
+    }
+    cfg
+}
+
+/// Checks whether typing one character into `old_ln` produced `new_ln` with `seq` (e.g. "jk")
+/// right at the edit point. If so, returns `.Some(cleaned_line)` with `seq` stripped.
+pub fn match_escape_seq(old_ln: str, new_ln: str, seq: str) -> Option<str> {
+    if seq.len() != 2 { return .None }
+    if new_ln.len() != old_ln.len() + 1 { return .None }
+    let diff: u64 = 0
+    while diff < old_ln.len() && old_ln.byte(diff) == new_ln.byte(diff) {
+        diff += 1
+    }
+    if diff == 0 { return .None }
+    let start = diff - 1
+    let end = diff + 1
+    if end > new_ln.len() { return .None }
+    if new_ln[start..end] != seq { return .None }
+    let tail_old: str = "${old_ln[diff..old_ln.len()]}"
+    let tail_new: str = "${new_ln[end..new_ln.len()]}"
+    if tail_old != tail_new { return .None }
+    let pre: str = "${new_ln[0..start]}"
+    .Some("$pre$tail_new")
+}
+
+pub fn parse_line_num(s: str) -> Option<u64> {
+    let t = s.trim()
+    if t.is_empty() { return .None }
+    let val: u64 = 0
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        val = val * 10 + (b - 48u8).to_u64()
+    }
+    .Some(val)
+}
+
+test "jk escape sequence detection" {
+    assert(match_escape_seq("hello j", "hello jk", "jk") == .Some("hello "))
+    assert(match_escape_seq("hello", "hello j", "jk") == .None)
+    assert(match_escape_seq("abjcd", "abjkcd", "jk") == .Some("abcd"))
+    assert(parse_line_num("42") == .Some(42))
+    assert(parse_line_num("abc") == .None)
+}

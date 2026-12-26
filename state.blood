@@ -1,0 +1,347 @@
+namespace folio
+
+@derive(Copy, std.Eq)
+pub enum ViewMode {
+    Preview
+    Split
+    Edit
+}
+
+@derive(Copy, std.Eq)
+pub enum FocusPane {
+    Sidebar
+    Pane1
+    Pane2
+    Inspector
+}
+
+pub struct EditorPane {
+    pub tabs: Vec<u64>
+    pub active_tab: u64
+    pub view_mode: ViewMode
+}
+
+pub enum Msg {
+    SelectNote { idx: u64 }
+    NewBlankNote { pane: u8 }
+    SelectTab { pane: u8, tab_idx: u64 }
+    CloseTab { pane: u8, tab_idx: u64 }
+    CycleTab { delta: i64 }
+    ToggleSplitPane
+    ToggleFolder { folder: str }
+    StepCurrentPane { delta: i64 }
+    JumpEdge { bottom: bool }
+    ActivateCurrent
+    NavBack
+    NavForward
+    FocusPaneLeft
+    FocusPaneRight
+    SetFocusPane { pane: FocusPane }
+    ToggleZoom
+    ToggleHelp
+    SetQuery { text: str }
+    EscapeAction
+    FocusSearch
+    SetFolder { folder: str }
+    CycleFolder { delta: i64 }
+    JumpTitle { title: str }
+    EditLine { note_idx: u64, line_idx: u64, text: str }
+    EditActiveField { note_idx: u64, line_idx: u64, change: ui.FieldChange }
+    StartInlineEdit { pane: u8, note_idx: u64, line_idx: u64 }
+    EnterInsert { after_new_line: bool }
+    InsertLineAbove
+    DeleteChar
+    VimDigit { d: u64 }
+    VimMotion { kind: u8 }
+    VimOp { op: u32 }
+    PasteLine { above: bool }
+    UndoNote
+    EnterCmdMode
+    SetCmdBuf { text: str }
+    AppendLine { note_idx: u64 }
+    SaveNote
+    ToggleVim
+    ToggleTheme
+    SetViewMode { mode: ViewMode }
+    CycleViewMode
+    ToggleSidebar
+    ToggleInspector
+    OpenExternal
+    OpenKeyConfig
+    Reload
+    Quit
+}
+
+pub struct App {
+    pub vault: Vault
+    pub home: str
+    pub keys: KeyConfig
+    pub pane1: EditorPane
+    pub pane2: EditorPane
+    pub split_pane: bool
+    pub active_pane: u8
+    pub dirty_notes: Set<u64>
+    pub inline_edit_line: Option<u64>
+    pub editor_line: u64
+    pub editor_col: u64
+    pub cur_field: ui.TextField
+    pub vim_insert: bool
+    pub vim_count: u64
+    pub vim_pending: str
+    pub vim_yank: str
+    pub undo_note: u64
+    pub undo_stack: Vec<str>
+    pub cmd_mode: bool
+    pub cmd_buf: str
+    pub sidebar_row: u64
+    pub sidebar_scroll: u64
+    pub expanded: Set<str>
+    pub insp_sel: u64
+    pub history: Vec<u64>
+    pub hist_pos: u64
+    pub query: str
+    pub folder: str
+    pub focus: FocusPane
+    pub vim_mode: bool
+    pub theme: str
+    pub show_sidebar: bool
+    pub show_inspector: bool
+    pub show_help: bool
+    pub zoomed: bool
+    pub status: str
+}
+
+priv fn search_field_id() -> ui.Id {
+    ui.key("shell").child("workspace").child("sidebar").child("search")
+}
+
+priv fn cmd_field_id() -> ui.Id {
+    ui.key("shell").child("statusbar").child("cmd_input")
+}
+
+priv fn push_undo(mut s: App, note_idx: u64) {
+    if note_idx >= s.vault.notes.len() { return }
+    if s.undo_note != note_idx {
+        s.undo_stack = []
+        s.undo_note = note_idx
+    }
+    let body = s.vault.notes[note_idx].body.clone()
+    if s.undo_stack.len() > 0 {
+        let last_i = s.undo_stack.len() - 1
+        if s.undo_stack.get_view(last_i) is .Some(prev) {
+            if prev == body { return }
+        }
+    }
+    s.undo_stack.push(move body)
+    if s.undo_stack.len() > 40 {
+        let trimmed: Vec<str> = []
+        for i in 1..s.undo_stack.len() {
+            if s.undo_stack.get_cloned(i) is .Some(b) { trimmed.push(move b) }
+        }
+        s.undo_stack = move trimmed
+    }
+}
+
+priv fn editor_field_id(pane_id: u8, mode: ViewMode, note_idx: u64, line_idx: u64) -> ui.Id {
+    let base = ui.key("shell")
+        .child("workspace")
+        .child("panes_area")
+        .child("pane_$pane_id")
+    match mode {
+        .Preview => base.child("sc_p_$pane_id").child("il_${pane_id}_${note_idx}_$line_idx")
+        .Edit => base.child("sc_e_$pane_id").child("ed_${pane_id}_${note_idx}_$line_idx").child("ef_${pane_id}_${note_idx}_$line_idx")
+        .Split => base.child("sp_$pane_id").child("sp_e_$pane_id").child("ed_${pane_id}_${note_idx}_$line_idx").child("ef_${pane_id}_${note_idx}_$line_idx")
+    }
+}
+
+priv fn active_view_mode(s: App) -> ViewMode {
+    if s.active_pane == 2 && s.split_pane { s.pane2.view_mode } else { s.pane1.view_mode }
+}
+
+priv fn active_pane_id(s: App) -> u8 {
+    if s.active_pane == 2 && s.split_pane { 2 } else { 1 }
+}
+
+priv fn split_lines_exact(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == '\n' {
+            let end = if i > start && s.byte(i - 1) == '\r' { i - 1 } else { i }
+            out.push("${s[start..end]}")
+            start = i + 1
+        }
+    }
+    let end = if s.len() > start && s.byte(s.len() - 1) == '\r' { s.len() - 1 } else { s.len() }
+    out.push("${s[start..end]}")
+    out
+}
+
+priv fn note_line_count(s: App, note_idx: u64) -> u64 {
+    if note_idx >= s.vault.notes.len() { return 0 }
+    let .Some(note) = s.vault.notes.get_view(note_idx) else { return 0 }
+    split_lines_exact(note.body).len()
+}
+
+priv fn active_line_text(s: App) -> str {
+    let ni = active_note_idx(s)
+    if ni >= s.vault.notes.len() { return "" }
+    let .Some(note) = s.vault.notes.get_view(ni) else { return "" }
+    let lines = split_lines_exact(note.body)
+    if lines.len() == 0 { return "" }
+    let li = if s.editor_line < lines.len() { s.editor_line } else { lines.len() - 1 }
+    lines.get_cloned(li) ?? ""
+}
+
+priv fn clamp_normal_col(col: u64, len: u64) -> u64 {
+    if len == 0 { return 0 }
+    if col >= len { len - 1 } else { col }
+}
+
+priv fn sync_cur_field(mut s: App) {
+    let txt = active_line_text(s)
+    if s.cur_field.value != txt {
+        s.cur_field.set(txt)
+    }
+    if s.vim_insert {
+        if s.editor_col > txt.len() { s.editor_col = txt.len() }
+    } else {
+        s.editor_col = clamp_normal_col(s.editor_col, txt.len())
+    }
+    s.cur_field.select(s.editor_col, s.editor_col)
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn active_note_idx(s: App) -> u64 {
+    let p = if s.active_pane == 2 && s.split_pane { s.pane2 } else { s.pane1 }
+    if p.tabs.len() == 0 { return 0 }
+    let t = if p.active_tab < p.tabs.len() { p.active_tab } else { p.tabs.len() - 1 }
+    p.tabs[t]
+}
+
+priv fn pane_note_idx(p: EditorPane) -> u64 {
+    if p.tabs.len() == 0 { return 0 }
+    let t = if p.active_tab < p.tabs.len() { p.active_tab } else { p.tabs.len() - 1 }
+    p.tabs[t]
+}
+
+priv fn open_note_in_pane(mut p: EditorPane, idx: u64, new_tab: bool) {
+    for i in 0..p.tabs.len() {
+        if p.tabs[i] == idx {
+            p.active_tab = i
+            return
+        }
+    }
+    if new_tab || p.tabs.len() == 0 {
+        p.tabs.push(idx)
+        p.active_tab = p.tabs.len() - 1
+    } else {
+        let t = if p.active_tab < p.tabs.len() { p.active_tab } else { p.tabs.len() - 1 }
+        p.tabs[t] = idx
+    }
+}
+
+priv fn close_tab_in_pane(mut p: EditorPane, tab_idx: u64) {
+    if p.tabs.len() <= 1 || tab_idx >= p.tabs.len() { return }
+    let next: Vec<u64> = []
+    for i in 0..p.tabs.len() {
+        if i != tab_idx { next.push(p.tabs[i]) }
+    }
+    p.tabs = move next
+    if p.active_tab >= p.tabs.len() {
+        p.active_tab = p.tabs.len() - 1
+    }
+}
+
+priv fn push_history(mut s: App, idx: u64) {
+    let cur = active_note_idx(s)
+    if s.active_pane == 2 && s.split_pane {
+        open_note_in_pane(mut s.pane2, idx, false)
+    } else {
+        open_note_in_pane(mut s.pane1, idx, false)
+    }
+    s.insp_sel = 0
+    if cur == idx && s.history.len() > 0 { return }
+    while s.history.len() > s.hist_pos + 1 {
+        let _ = try s.history.pop()
+    }
+    s.history.push(idx)
+    s.hist_pos = s.history.len() - 1
+}
+
+priv fn sync_tree_scroll(mut s: App, total_rows: u64) {
+    let window: u64 = 18
+    if total_rows <= window {
+        s.sidebar_scroll = 0
+        return
+    }
+    if s.sidebar_row < s.sidebar_scroll {
+        s.sidebar_scroll = s.sidebar_row
+    } else if s.sidebar_row >= s.sidebar_scroll + window {
+        s.sidebar_scroll = s.sidebar_row - window + 1
+    }
+    let max_scroll = total_rows - window
+    if s.sidebar_scroll > max_scroll { s.sidebar_scroll = max_scroll }
+}
+
+priv fn para_folders() -> Vec<str> {
+    ["", "00 Quick Notes", "01 Project", "02 Areas", "03 Resources", "04 Archive"]
+}
+
+priv fn inspector_item_count(s: App) -> u64 {
+    let sel = active_note_idx(s)
+    if sel >= s.vault.notes.len() { return 0 }
+    let .Some(note) = s.vault.notes.get_view(sel) else { return 0 }
+    let ol = if note.links.len() > 20 { 20u64 } else { note.links.len() }
+    note.backlinks.len() + ol
+}
+
+priv fn count_query_matches(body: str, query: str) -> u64 {
+    let q = query.trim()
+    if q.is_empty() { return 0 }
+    let lines = body.lines()
+    let cnt: u64 = 0
+    for i in 0..lines.len() {
+        let .Some(ln) = lines.get_view(i) else { continue }
+        if find_icase(ln, q).is_some() { cnt += 1 }
+    }
+    cnt
+}
+
+priv fn truncate_crumb(s: str, max_len: u64) -> str {
+    if s.len() <= max_len { return s.clone() }
+    let start = s.len() - max_len
+    let tail: str = "${s[start..s.len()]}"
+    "…$tail"
+}
+
+
+priv fn inline_field_id(pane_id: u8, note_idx: u64, line_idx: u64) -> ui.Id {
+    ui.key("shell")
+        .child("workspace")
+        .child("panes_area")
+        .child("pane_$pane_id")
+        .child("sc_p_$pane_id")
+        .child("il_${pane_id}_${note_idx}_$line_idx")
+}
+
+
+priv fn step_pane_focus(s: App, dir: i64) -> FocusPane {
+    let order: Vec<FocusPane> = []
+    if s.show_sidebar && !s.zoomed { order.push(.Sidebar) }
+    order.push(.Pane1)
+    if s.split_pane { order.push(.Pane2) }
+    if s.show_inspector && !s.zoomed { order.push(.Inspector) }
+    let n = order.len().to_i64()
+    if n <= 1 { return .Pane1 }
+    let cur: i64 = 0
+    for i in 0..order.len() {
+        if order[i] == s.focus { cur = i.to_i64(); break }
+    }
+    let next = ((cur + dir) % n + n) % n
+    order[next.to_u64()]
+}
+
