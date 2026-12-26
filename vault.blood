@@ -1,0 +1,457 @@
+namespace folio
+
+pub struct Note {
+    pub rel_path: str
+    pub abs_path: str
+    pub title: str
+    pub folder: str
+    pub body: str
+    pub links: Vec<str>
+    pub tags: Vec<str>
+    pub backlinks: Vec<u64>
+}
+
+pub struct Vault {
+    pub root: str
+    pub notes: Vec<Note>
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+pub fn find_icase(hay: str, needle: str) -> Option<u64> {
+    let n_len = needle.len()
+    let h_len = hay.len()
+    if n_len == 0 || n_len > h_len { return .None }
+    let limit = h_len - n_len + 1
+    let first = ascii_lower_byte(needle.byte(0))
+    for i in 0..limit {
+        if ascii_lower_byte(hay.byte(i)) == first {
+            let ok = for j in 1..n_len {
+                if ascii_lower_byte(hay.byte(i + j)) != ascii_lower_byte(needle.byte(j)) {
+                    break false
+                }
+            } else {
+                true
+            }
+            if ok { return .Some(i) }
+        }
+    }
+    .None
+}
+
+pub fn contains_icase(hay: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    find_icase(hay, needle).is_some()
+}
+
+pub fn eq_icase(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if ascii_lower_byte(a.byte(i)) != ascii_lower_byte(b.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn push_unique_str(mut out: Vec<str>, val: str) {
+    for i in 0..out.len() {
+        let .Some(existing) = out.get_view(i) else { continue }
+        if existing == val { return }
+    }
+    out.push(val.clone())
+}
+
+/// Extract [[wikilinks]] (stripping |alias and #heading) from Markdown body.
+pub fn extract_wikilinks(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = body.len()
+    let i: u64 = 0
+    while i + 3 < n {
+        if body.byte(i) == '[' && body.byte(i + 1) == '[' {
+            let start = i + 2
+            let j = start
+            while j + 1 < n && !(body.byte(j) == ']' && body.byte(j + 1) == ']') {
+                if body.byte(j) == '\n' { break }
+                j += 1
+            }
+            if j + 1 < n && body.byte(j) == ']' && body.byte(j + 1) == ']' {
+                let end = j
+                for k in start..j {
+                    let b = body.byte(k)
+                    if b == '|' || b == '#' {
+                        end = k
+                        break
+                    }
+                }
+                if end > start {
+                    let raw: str = "${body[start..end]}"
+                    let trimmed = raw.trim()
+                    if !trimmed.is_empty() {
+                        push_unique_str(mut out, trimmed)
+                    }
+                }
+                i = j + 2
+                continue
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Parse YAML frontmatter (`--- ... ---` at line 0): returns (yaml_tags, body_without_frontmatter).
+pub fn split_frontmatter(body: str) -> (Vec<str>, str) {
+    let lines = body.lines()
+    if lines.len() < 3 { return ([], body.clone()) }
+    let .Some(first) = lines.get_view(0) else { return ([], body.clone()) }
+    if first.trim() != "---" { return ([], body.clone()) }
+
+    let end_idx: i64 = -1
+    for i in 1..lines.len() {
+        let .Some(ln) = lines.get_view(i) else { continue }
+        if ln.trim() == "---" {
+            end_idx = i.to_i64()
+            break
+        }
+    }
+    if end_idx < 0 { return ([], body.clone()) }
+
+    let yaml_tags: Vec<str> = []
+    let in_tags_list = false
+    for i in 1..end_idx.to_u64() {
+        let .Some(ln) = lines.get_view(i) else { continue }
+        let t = ln.trim()
+        if t.starts_with("tags:") {
+            let rest_raw: str = "${t[5..t.len()]}"
+            let rest = rest_raw.trim()
+            if rest.is_empty() {
+                in_tags_list = true
+            } else {
+                in_tags_list = false
+                let inner = if rest.starts_with("[") && rest.ends_with("]") && rest.len() >= 2 {
+                    let s: str = "${rest[1..rest.len() - 1]}"
+                    s
+                } else {
+                    rest
+                }
+                let parts = inner.split(",")
+                for pi in 0..parts.len() {
+                    let .Some(p) = parts.get_view(pi) else { continue }
+                    let clean = p.trim().replace("\"", "").replace("'", "")
+                    if !clean.is_empty() {
+                        let tag = if clean.starts_with("#") { clean } else { "#$clean" }
+                        push_unique_str(mut yaml_tags, tag)
+                    }
+                }
+            }
+        } else if in_tags_list && t.starts_with("- ") {
+            let rest_raw: str = "${t[2..t.len()]}"
+            let clean = rest_raw.trim().replace("\"", "").replace("'", "")
+            if !clean.is_empty() {
+                let tag = if clean.starts_with("#") { clean } else { "#$clean" }
+                push_unique_str(mut yaml_tags, tag)
+            }
+        } else {
+            in_tags_list = false
+        }
+    }
+
+    let rest_lines: Vec<str> = []
+    let start_body = end_idx.to_u64() + 1
+    while start_body < lines.len() {
+        let .Some(ln) = lines.get_view(start_body) else { break }
+        if !ln.trim().is_empty() { break }
+        start_body += 1
+    }
+    for i in start_body..lines.len() {
+        let .Some(ln) = lines.get_cloned(i) else { continue }
+        rest_lines.push(move ln)
+    }
+    (move yaml_tags, std.text.join(rest_lines, "\n"))
+}
+
+/// Extract #tags from Markdown body (ignoring headings and code).
+pub fn extract_tags(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = body.len()
+    let i: u64 = 0
+    while i < n {
+        if body.byte(i) == '#' {
+            let prev_ok = i == 0 || body.byte(i - 1) == ' ' || body.byte(i - 1) == '\n' || body.byte(i - 1) == '\t'
+            if prev_ok && i + 1 < n {
+                let c1 = body.byte(i + 1)
+                let is_alpha = (c1 >= 'a' && c1 <= 'z') || (c1 >= 'A' && c1 <= 'Z')
+                if is_alpha {
+                    let j = i + 1
+                    while j < n {
+                        let b = body.byte(j)
+                        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+                            || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '/'
+                        if !ok { break }
+                        j += 1
+                    }
+                    let tag: str = "${body[i..j]}"
+                    push_unique_str(mut out, tag)
+                    i = j
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn cmp_str_asc(a: str, b: str) -> Ordering {
+    let na = a.len()
+    let nb = b.len()
+    let n = if na < nb { na } else { nb }
+    for i in 0..n {
+        let ba = a.byte(i)
+        let bb = b.byte(i)
+        if ba < bb { return .Less }
+        if ba > bb { return .Greater }
+    }
+    if na < nb { return .Less }
+    if na > nb { return .Greater }
+    .Equal
+}
+
+priv fn collect_md_paths(
+    dir: str,
+    rel_prefix: str,
+    mut rels: Vec<str>,
+    mut abss: Vec<str>,
+) needs { std.sys.Fs } {
+    let items = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => { return }
+    }
+    for i in 0..items.len() {
+        let .Some(it) = items.get_view(i) else { continue }
+        if it.name.starts_with(".") || it.name == "_Media" || it.name == "node_modules" {
+            continue
+        }
+        let abs = "$dir/${it.name}"
+        let rel = if rel_prefix.is_empty() { it.name.clone() } else { "$rel_prefix/${it.name}" }
+        match it.kind {
+            .Dir => collect_md_paths(abs, rel, mut rels, mut abss)
+            .File => {
+                if it.name.ends_with(".md") {
+                    rels.push(move rel)
+                    abss.push(move abs)
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn top_folder(rel: str) -> str {
+    let slash: i64 = -1
+    for i in 0..rel.len() {
+        if rel.byte(i) == '/' {
+            slash = i.to_i64()
+            break
+        }
+    }
+    if slash < 0 { return "(root)" }
+    "${rel[0..slash.to_u64()]}"
+}
+
+priv fn title_from_rel(rel: str) -> str {
+    let last_slash: i64 = -1
+    for i in 0..rel.len() {
+        if rel.byte(i) == '/' { last_slash = i.to_i64() }
+    }
+    let start = if last_slash < 0 { 0u64 } else { (last_slash + 1).to_u64() }
+    let end = if rel.ends_with(".md") && rel.len() >= 3 { rel.len() - 3 } else { rel.len() }
+    if end <= start { return rel.clone() }
+    "${rel[start..end]}"
+}
+
+pub fn load_vault(root: str) -> Vault needs { std.sys.Fs, std.tasks.Tasks } {
+    let rels: Vec<str> = []
+    let abss: Vec<str> = []
+    collect_md_paths(root, "", mut rels, mut abss)
+
+    let n = rels.len()
+    let idxs: Vec<u64> = []
+    for i in 0..n { idxs.push(i) }
+
+    // Read & parse all notes in parallel across CPU cores
+    let loaded = std.tasks.par_map(idxs.view_of(), { i =>
+        let rel = rels.get_cloned(i) ?? ""
+        let abs = abss.get_cloned(i) ?? ""
+        let body = try {
+            std.sys.Fs.read_text(abs)?
+        } catch {
+            std.sys.IoError { .. } => ""
+            std.Malformed { .. } => ""
+        }
+        let (yaml_tags, clean_body) = split_frontmatter(body)
+        let links = extract_wikilinks(clean_body)
+        let tags = extract_tags(clean_body)
+        for ti in 0..yaml_tags.len() {
+            let .Some(yt) = yaml_tags.get_view(ti) else { continue }
+            push_unique_str(mut tags, yt.to_owned())
+        }
+        Note {
+            title: title_from_rel(rel),
+            folder: top_folder(rel),
+            rel_path: move rel,
+            abs_path: move abs,
+            body: move body,
+            links: move links,
+            tags: move tags,
+            backlinks: [],
+        }
+    })
+
+    let notes = move loaded
+    notes.sort_by { a, b => cmp_str_asc(a.rel_path, b.rel_path) }
+
+    // Build backlinks index
+    let count = notes.len()
+    let backlink_lists: Vec<Vec<u64>> = []
+    for _ in 0..count { backlink_lists.push([]) }
+
+    for src_i in 0..count {
+        let .Some(src) = notes.get_view(src_i) else { continue }
+        for li in 0..src.links.len() {
+            let .Some(target_name) = src.links.get_view(li) else { continue }
+            for dst_i in 0..count {
+                if dst_i == src_i { continue }
+                let .Some(dst) = notes.get_view(dst_i) else { continue }
+                if eq_icase(dst.title, target_name) {
+                    backlink_lists[dst_i].push(src_i)
+                    break
+                }
+            }
+        }
+    }
+
+    for i in 0..count {
+        let bl = std.mem.take(mut backlink_lists[i])
+        notes[i].backlinks = move bl
+    }
+
+    Vault { root: root.clone(), notes: move notes }
+}
+
+pub fn find_note_by_title(notes: [Note], name: str) -> Option<u64> {
+    // Match exact title first, then suffix of rel_path (e.g. "Feature Notes/delivery-order"), then basename
+    let base = title_from_rel(name)
+    for i in 0..notes.len() {
+        if eq_icase(notes[i].title, name) { return .Some(i) }
+    }
+    let with_md = if name.ends_with(".md") { name.clone() } else { "$name.md" }
+    for i in 0..notes.len() {
+        if contains_icase(notes[i].rel_path, with_md) { return .Some(i) }
+    }
+    for i in 0..notes.len() {
+        if eq_icase(notes[i].title, base) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn filter_notes(notes: [Note], query: str, folder_filter: str) -> Vec<u64> {
+    let q = query.trim()
+    let out: Vec<u64> = []
+    for i in 0..notes.len() {
+        if !folder_filter.is_empty() && notes[i].folder != folder_filter { continue }
+        if q.is_empty() {
+            out.push(i)
+            continue
+        }
+        if contains_icase(notes[i].title, q) || contains_icase(notes[i].rel_path, q) || contains_icase(notes[i].body, q) {
+            out.push(i)
+            continue
+        }
+        for ti in 0..notes[i].tags.len() {
+            let .Some(tg) = notes[i].tags.get_view(ti) else { continue }
+            if contains_icase(tg.to_owned(), q) {
+                out.push(i)
+                break
+            }
+        }
+    }
+    out
+}
+
+pub struct TreeRow {
+    pub is_folder: bool
+    pub folder: str
+    pub note_idx: u64
+    pub count: u64
+    pub is_last: bool
+}
+
+pub fn build_tree_rows(notes: [Note], query: str, folder_filter: str, expanded: Set<str>) -> Vec<TreeRow> {
+    let filtered = filter_notes(notes, query, folder_filter)
+    let out: Vec<TreeRow> = []
+    let q = query.trim()
+    // In search mode, show flat ranked note list
+    if !q.is_empty() {
+        for i in 0..filtered.len() {
+            let ni = filtered[i]
+            out.push(TreeRow {
+                is_folder: false,
+                folder: notes[ni].folder.clone(),
+                note_idx: ni,
+                count: 0,
+                is_last: i + 1 == filtered.len(),
+            })
+        }
+        return out
+    }
+
+    // Group notes by top-level folder in order
+    let folders: Vec<str> = []
+    for i in 0..filtered.len() {
+        let f = notes[filtered[i]].folder
+        push_unique_str(mut folders, f)
+    }
+
+    for fi in 0..folders.len() {
+        let .Some(fname) = folders.get_view(fi) else { continue }
+        let group_idxs: Vec<u64> = []
+        for i in 0..filtered.len() {
+            let ni = filtered[i]
+            if notes[ni].folder == fname { group_idxs.push(ni) }
+        }
+        out.push(TreeRow {
+            is_folder: true,
+            folder: fname.to_owned(),
+            note_idx: 0,
+            count: group_idxs.len(),
+            is_last: false,
+        })
+        if expanded.contains(fname) || !folder_filter.is_empty() {
+            for gi in 0..group_idxs.len() {
+                out.push(TreeRow {
+                    is_folder: false,
+                    folder: fname.to_owned(),
+                    note_idx: group_idxs[gi],
+                    count: 0,
+                    is_last: gi + 1 == group_idxs.len(),
+                })
+            }
+        }
+    }
+    out
+}
+
+test "wikilinks, tags, and MemFs vault backlinks" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/vault/01 Project")?
+        std.sys.write_text("/vault/Home.md", "# Home\nSee [[Alpha|alpha doc]] and #para #work")?
+        std.sys.write_text("/vault/01 Project/Alpha.md", "# Alpha\nBack to [[Home#top]]")?
+
+        let v = load_vault("/vault")
+        assert v.notes.len() == 2
+        let .Some(alpha_i) = find_note_by_title(v.notes.view_of(), "Alpha") else { assert false; return }
+        assert v.notes[alpha_i].backlinks.len() == 1
+        assert v.notes[alpha_i].folder == "01 Project"
+    }
+}

@@ -1,0 +1,896 @@
+namespace folio
+
+pub fn draw_highlighted_line(
+    mut v: ui.View<Msg>,
+    key: str,
+    text: str,
+    query: str,
+    base_style: ui.StyleId,
+    hi_style: ui.StyleId,
+) {
+    let q = query.trim()
+    if !q.is_empty() {
+        if find_icase(text, q) is .Some(pos) {
+            let end = pos + q.len()
+            v.row(key, ui.Box { w: .Fill, gap: 0.0, align: .Center }) { mut v =>
+                if pos > 0 {
+                    let pre: str = "${text[0..pos]}"
+                    v.text("${key}_a", pre, base_style)
+                }
+                let mid: str = "${text[pos..end]}"
+                v.row("${key}_mw", ui.Box { w: .Hug, align: .Center, style: hi_style }) { mut v =>
+                    v.text("${key}_m", mid, hi_style)
+                }
+                if end < text.len() {
+                    let suf: str = "${text[end..text.len()]}"
+                    v.text("${key}_b", suf, base_style)
+                }
+            }
+            return
+        }
+    }
+    v.text(key, text, base_style)
+}
+
+priv fn draw_inline_editor(
+    mut v: ui.View<Msg>,
+    body: str,
+    note_idx: u64,
+    pane_id: u8,
+    cursor_line: Option<u64>,
+    cursor_col: u64,
+    cur_field: ui.TextField,
+    is_insert: bool,
+    p: Palette,
+) {
+    let lines = split_lines_exact(body)
+    let mono = ui.Font.sized(12.5, ui.FACE_MONO)
+    let gutter_font = ui.Font.aligned(11.5, ui.FACE_TABULAR_MONO, ui.TextAlign.Right)
+    let gutter_cur_font = ui.Font.aligned(11.5, ui.FACE_TABULAR_MONO, ui.TextAlign.Right)
+    let st_plain = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        hover_bg: .Some(p.surface0),
+        color: .Some(p.text),
+        pad: ui.Insets.xy(8.0, 2.0),
+        font: mono,
+    })
+    let st_hdr = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        hover_bg: .Some(p.surface0),
+        color: .Some(p.sapphire),
+        pad: ui.Insets.xy(8.0, 2.0),
+        font: mono,
+    })
+    let st_list = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        hover_bg: .Some(p.surface0),
+        color: .Some(p.lavender),
+        pad: ui.Insets.xy(8.0, 2.0),
+        font: mono,
+    })
+    let st_meta_ln = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        hover_bg: .Some(p.surface0),
+        color: .Some(p.peach),
+        pad: ui.Insets.xy(8.0, 2.0),
+        font: mono,
+    })
+    let st_code_ln = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        hover_bg: .Some(p.surface0),
+        color: .Some(p.green),
+        pad: ui.Insets.xy(8.0, 2.0),
+        font: mono,
+    })
+    let st_cur_normal = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        color: .Some(p.text),
+        pad: ui.Insets.xy(8.0, 2.0),
+        font: mono,
+    })
+    let st_cur_insert = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        color: .Some(p.text),
+        pad: ui.Insets.xy(8.0, 2.0),
+        font: mono,
+    })
+    let st_bar_cur = v.style(ui.Style {
+        bg: .Some(if is_insert { p.peach } else { p.lavender }),
+    })
+    let st_bar_idle = v.style(ui.Style {
+        bg: .Some(p.mantle),
+    })
+    let st_cur_row = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        pad: ui.Insets.xy(8.0, 2.0),
+    })
+    let st_cur_txt = v.style(ui.Style {
+        color: .Some(p.text),
+        font: mono,
+    })
+    let st_cur_blk = v.style(ui.Style {
+        bg: .Some(p.lavender),
+        color: .Some(p.crust),
+        font: mono,
+    })
+    let caret_color = p.lavender
+    let st_lno = v.style(ui.Style {
+        color: .Some(p.overlay),
+        pad: ui.Insets.xy(4.0, 2.0),
+        font: gutter_font,
+    })
+    let st_lno_cur = v.style(ui.Style {
+        color: .Some(if is_insert { p.peach } else { p.lavender }),
+        pad: ui.Insets.xy(4.0, 2.0),
+        font: gutter_cur_font,
+    })
+    let st_add = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        hover_bg: .Some(p.surface0),
+        radius: 5.0,
+        color: .Some(p.overlay),
+        pad: ui.Insets.xy(8.0, 4.0),
+        font: mono,
+    })
+
+    let in_code = false
+    let max_lines = if lines.len() > 160 { 160u64 } else { lines.len() }
+    for i in 0..max_lines {
+        let .Some(ln) = lines.get_view(i) else { continue }
+        let t = ln.trim()
+        if t.starts_with("```") { in_code = !in_code }
+        let is_cur = cursor_line == .Some(i)
+        let ln_style = if is_cur {
+            if is_insert { st_cur_insert } else { st_cur_normal }
+        } else if in_code || t.starts_with("```") {
+            st_code_ln
+        } else if t.starts_with("#") {
+            st_hdr
+        } else if t.starts_with("- ") || t.starts_with("* ") {
+            st_list
+        } else if t == "---" || t.starts_with("tags:") {
+            st_meta_ln
+        } else {
+            st_plain
+        }
+        let ni = note_idx
+        let li = i
+        v.row("ed_${pane_id}_${note_idx}_$i", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+            v.rect("ebar_${pane_id}_${note_idx}_$i", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 22.0 }, style: if is_cur { st_bar_cur } else { st_bar_idle } })
+            v.text_box("elno_${pane_id}_${note_idx}_$i", "${i + 1}", .Fixed { pt: 28.0 }, .Hug, if is_cur { st_lno_cur } else { st_lno })
+            if is_cur && !is_insert {
+                let col = clamp_normal_col(cursor_col, ln.len())
+                let pre: str = if ln.len() > 0 { "${ln[0..col]}" } else { "" }
+                let ch_under: str = if ln.len() > 0 { "${ln[col..col + 1]}" } else { " " }
+                let suf: str = if col + 1 < ln.len() { "${ln[col + 1..ln.len()]}" } else { "" }
+                let cc = caret_color
+                v.row("cur_n_${pane_id}_${note_idx}_$i", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, gap: 0.0, align: .Center, style: st_cur_row }) { mut v =>
+                    if !pre.is_empty() {
+                        v.text("cur_pre_${pane_id}_$i", pre, st_cur_txt)
+                    }
+                    v.canvas("cur_blink_${pane_id}_$i", ui.Size { w: 2.0, h: 15.0 }) { mut c, t =>
+                        if (t.ns / 530_000_000) % 2 == 0 {
+                            let a = ui.canvas.Pt { x: 0.0, y: 0.0 }
+                            let b = ui.canvas.Pt { x: 2.0, y: 0.0 }
+                            let d = ui.canvas.Pt { x: 2.0, y: 15.0 }
+                            let e = ui.canvas.Pt { x: 0.0, y: 15.0 }
+                            c.tri_solid(a, b, d, cc, 0)
+                            c.tri_solid(a, d, e, cc, 0)
+                        }
+                    }
+                    v.row("cur_ch_w_${pane_id}_$i", ui.Box { w: .Hug, h: .Fixed { pt: 16.0 }, align: .Center, style: st_cur_blk }) { mut v =>
+                        v.text("cur_ch_${pane_id}_$i", ch_under, st_cur_blk)
+                    }
+                    if !suf.is_empty() {
+                        v.text("cur_suf_${pane_id}_$i", suf, st_cur_txt)
+                    }
+                }
+            } else if is_cur {
+                v.text_field("ef_${pane_id}_${note_idx}_$i", "", cur_field, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: ln_style }, { move ch =>
+                    Msg.EditActiveField { note_idx: ni, line_idx: li, change: move ch }
+                })
+            } else {
+                v.field("ef_${pane_id}_${note_idx}_$i", "", ln, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: ln_style }, { move next =>
+                    Msg.EditLine { note_idx: ni, line_idx: li, text: move next }
+                })
+            }
+        }
+    }
+    v.button_styled("ed_add_${pane_id}_$note_idx", "+ add line", st_add, Msg.AppendLine { note_idx: note_idx })
+}
+
+
+priv fn draw_editor_pane(
+    mut v: ui.View<Msg>,
+    s: App,
+    pane: EditorPane,
+    pane_id: u8,
+    focused: bool,
+    p: Palette,
+) {
+    let st_pane = v.style(ui.Style {
+        bg: .Some(p.base),
+        border: .Some(if focused { p.lavender } else { p.surface0 }),
+        border_w: if focused { 1.5 } else { 1.0 },
+        pad: ui.Insets.xy(18.0, 10.0),
+        animate: true,
+    })
+    let st_tab = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        hover_bg: .Some(p.surface0),
+        radius: 6.0,
+        color: .Some(p.subtext),
+        pad: ui.Insets.xy(8.0, 4.0),
+        font: ui.Font.sized(11.5, 0),
+        animate: true,
+    })
+    let st_tab_sel = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        border: .Some(p.lavender),
+        border_w: 1.0,
+        radius: 6.0,
+        color: .Some(p.lavender),
+        pad: ui.Insets.xy(8.0, 4.0),
+        font: ui.Font.sized(11.5, 1),
+        animate: true,
+    })
+    let st_close = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        hover_bg: .Some(p.surface1),
+        radius: 4.0,
+        color: .Some(p.overlay),
+        pad: ui.Insets.xy(4.0, 2.0),
+        font: ui.Font.sized(11.0, 0),
+    })
+    let st_title = v.style(ui.Style { color: .Some(p.lavender), font: ui.Font.sized(22.0, 1), fade_enter: true })
+    let st_meta = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.5, 0) })
+    let st_hr = v.style(ui.Style { bg: .Some(p.surface0) })
+    let st_pill_meta = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        radius: 5.0,
+        color: .Some(p.subtext),
+        pad: ui.Insets.xy(7.0, 2.0),
+        font: ui.Font.sized(11.0, 0),
+    })
+    let st_pill_tag = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        hover_bg: .Some(p.mauve),
+        radius: 999.0,
+        color: .Some(p.mauve),
+        hover_color: .Some(p.crust),
+        pad: ui.Insets.xy(8.0, 2.5),
+        font: ui.Font.sized(11.0, 1),
+        animate: true,
+    })
+    let st_status = v.style(ui.Style { color: .Some(p.yellow), font: ui.Font.sized(11.5, 0) })
+    let st_split_raw = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        pad: ui.Insets.xy(6.0, 8.0),
+        animate: true,
+    })
+    let st_split_prev = v.style(ui.Style {
+        bg: .Some(p.base),
+        pad: ui.Insets.xy(18.0, 8.0),
+        animate: true,
+    })
+
+    let ni = pane_note_idx(pane)
+    let target_focus = if pane_id == 2 { FocusPane.Pane2 } else { FocusPane.Pane1 }
+
+    v.col("pane_$pane_id", ui.Box { w: .Fill, h: .Fill, gap: 8.0, style: st_pane }) { mut v =>
+        // TAB BAR
+        v.row("tabbar_$pane_id", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+            let max_tabs = if pane.tabs.len() > 6 { 6u64 } else { pane.tabs.len() }
+            for ti in 0..max_tabs {
+                let t_ni = pane.tabs[ti]
+                let .Some(tnote) = s.vault.notes.get_view(t_ni) else { continue }
+                let is_act = ti == pane.active_tab
+                let dirty_mark = if s.dirty_notes.contains(t_ni) { "● " } else { "" }
+                let t_lbl = "$dirty_mark${truncate_crumb(tnote.title, 18)}"
+                v.row("tb_${pane_id}_$ti", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                    v.button_styled("tab_${pane_id}_$ti", t_lbl, if is_act { st_tab_sel } else { st_tab }, Msg.SelectTab { pane: pane_id, tab_idx: ti })
+                    if pane.tabs.len() > 1 {
+                        v.button_styled("tabx_${pane_id}_$ti", "×", st_close, Msg.CloseTab { pane: pane_id, tab_idx: ti })
+                    }
+                }
+            }
+            v.button_styled("tab_new_$pane_id", "+", st_tab, Msg.NewBlankNote { pane: pane_id })
+            if s.split_pane && !focused {
+                v.button_styled("focus_$pane_id", "Focus", st_close, Msg.SetFocusPane { pane: target_focus })
+            }
+        }
+        v.rect("tab_hr_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
+
+        if ni < s.vault.notes.len() {
+            let .Some(note) = s.vault.notes.get_view(ni) else { return }
+            let (_, preview_body) = split_frontmatter(note.body)
+            let words = count_words(note.body)
+            let mins = if words < 200 { 1u64 } else { (words + 199) / 200 }
+            let hits = count_query_matches(note.body, s.query)
+            let is_dirty = s.dirty_notes.contains(ni)
+
+            v.row("hdr_$pane_id", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("title_${pane_id}_$ni", note.title, st_title)
+                if is_dirty {
+                    v.button_styled("save_$pane_id", "● Save (⌘S)", st_tab_sel, Msg.SaveNote)
+                }
+            }
+            v.row("meta_$pane_id", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                v.text("mpf_$pane_id", note.folder, st_pill_meta)
+                v.text("mpw_$pane_id", "$words words · ${mins}m", st_pill_meta)
+                let max_t = if note.tags.len() > 4 { 4u64 } else { note.tags.len() }
+                for ti in 0..max_t {
+                    let .Some(tg) = note.tags.get_view(ti) else { continue }
+                    v.button_styled("htg_${pane_id}_$ti", tg, st_pill_tag, Msg.SetQuery { text: tg.to_owned() })
+                }
+                if hits > 0 {
+                    v.text("mph_$pane_id", "$hits matches", st_status)
+                }
+            }
+            v.rect("hr_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
+
+            let cur_ln: Option<u64> = if focused { .Some(s.editor_line) } else { .None }
+            if pane.view_mode == .Preview {
+                let il: Option<u64> = if focused { s.inline_edit_line } else { .None }
+                v.scroll("sc_p_$pane_id", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+                    draw_rich_markdown(mut v, note.body, ni, pane_id, s.query, il, true, p)
+                }
+            } else if pane.view_mode == .Edit {
+                v.scroll("sc_e_$pane_id", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_split_raw }) { mut v =>
+                    draw_inline_editor(mut v, note.body, ni, pane_id, cur_ln, s.editor_col, s.cur_field, s.vim_insert, p)
+                }
+            } else {
+                v.row("sp_$pane_id", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                    v.scroll("sp_e_$pane_id", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_split_raw }) { mut v =>
+                        draw_inline_editor(mut v, note.body, ni, pane_id, cur_ln, s.editor_col, s.cur_field, s.vim_insert, p)
+                    }
+                    v.rect("sp_div_$pane_id", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: st_hr })
+                    v.scroll("sp_p_$pane_id", ui.Box { w: .Fill, h: .Fill, gap: 2.0, style: st_split_prev }) { mut v =>
+                        draw_rich_markdown(mut v, note.body, ni, pane_id, s.query, .None, false, p)
+                    }
+                }
+            }
+        } else {
+            v.text("empty_$pane_id", "No note selected", st_meta)
+        }
+    }
+}
+
+priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cmd_mode: bool, keys: KeyConfig) {
+    let none = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    let ctrl = ui.Mods { ctrl: true }
+    let cmd = ui.Mods { cmd: true }
+    let cmd_shift = ui.Mods { cmd: true, shift: true }
+    let typing = vim_insert || cmd_mode
+
+    // tmux / rex-style pane switching (always active)
+    v.key(.Char { ch: 'h' }, ctrl, Msg.FocusPaneLeft)
+    v.key(.Char { ch: 'l' }, ctrl, Msg.FocusPaneRight)
+    v.key(.Left, ctrl, Msg.FocusPaneLeft)
+    v.key(.Right, ctrl, Msg.FocusPaneRight)
+    v.key(.Tab, none, Msg.FocusPaneRight)
+    v.key(.Tab, shift, Msg.FocusPaneLeft)
+    v.key(.Char { ch: 'z' }, ctrl, Msg.ToggleZoom)
+
+    // Multi-tab & Multi-pane & Save (always active)
+    v.key(.Char { ch: 's' }, cmd, Msg.SaveNote)
+    v.key(.Char { ch: 'd' }, cmd, Msg.ToggleSplitPane)
+    v.key(.Char { ch: 't' }, cmd, Msg.NewBlankNote { pane: 0 })
+    v.key(.Char { ch: 'w' }, cmd, Msg.CloseTab { pane: 0, tab_idx: 999 })
+    v.key(.Char { ch: '[' }, cmd_shift, Msg.CycleTab { delta: -1 })
+    v.key(.Char { ch: ']' }, cmd_shift, Msg.CycleTab { delta: 1 })
+
+    // Always-on navigation & native macOS commands
+    v.key(.Down, none, Msg.StepCurrentPane { delta: 1 })
+    v.key(.Up, none, Msg.StepCurrentPane { delta: -1 })
+    v.key(.Enter, none, Msg.ActivateCurrent)
+    v.key(.Escape, none, Msg.EscapeAction)
+    v.key(.Char { ch: 'k' }, cmd, Msg.FocusSearch)
+    v.key(.Char { ch: 'f' }, cmd, Msg.FocusSearch)
+    v.key(.Char { ch: '[' }, cmd, Msg.NavBack)
+    v.key(.Char { ch: ']' }, cmd, Msg.NavForward)
+    v.key(.Char { ch: '\\' }, cmd, Msg.ToggleSidebar)
+    v.key(.Char { ch: 'i' }, cmd, Msg.ToggleInspector)
+    v.key(.Char { ch: 'e' }, cmd, Msg.CycleViewMode)
+    v.key(.Char { ch: 'r' }, cmd, Msg.Reload)
+    v.key(.Char { ch: 'o' }, cmd, Msg.OpenExternal)
+    v.key(.Char { ch: 'q' }, cmd, Msg.Quit)
+    v.key(.Char { ch: 'v' }, cmd_shift, Msg.ToggleVim)
+    v.key(.Char { ch: 'd' }, cmd_shift, Msg.ToggleTheme)
+
+    v.key(.Char { ch: '1' }, cmd, Msg.SetFolder { folder: "" })
+    v.key(.Char { ch: '2' }, cmd, Msg.SetFolder { folder: "00 Quick Notes" })
+    v.key(.Char { ch: '3' }, cmd, Msg.SetFolder { folder: "01 Project" })
+    v.key(.Char { ch: '4' }, cmd, Msg.SetFolder { folder: "02 Areas" })
+    v.key(.Char { ch: '5' }, cmd, Msg.SetFolder { folder: "03 Resources" })
+    v.key(.Char { ch: '6' }, cmd, Msg.SetFolder { folder: "04 Archive" })
+
+    if !typing {
+        v.key(.Char { ch: keys.help }, shift, Msg.ToggleHelp)
+        v.key(.Char { ch: keys.help }, none, Msg.ToggleHelp)
+        v.key(.Char { ch: keys.search }, none, Msg.FocusSearch)
+    }
+
+    if vim_mode && !typing {
+        v.key(.Char { ch: ':' }, shift, Msg.EnterCmdMode)
+        v.key(.Char { ch: ':' }, none, Msg.EnterCmdMode)
+        v.key(.Char { ch: keys.move_down }, none, Msg.StepCurrentPane { delta: 1 })
+        v.key(.Char { ch: keys.move_up }, none, Msg.StepCurrentPane { delta: -1 })
+        v.key(.Char { ch: 'g' }, none, Msg.VimOp { op: 'g' })
+        v.key(.Char { ch: 'G' }, shift, Msg.JumpEdge { bottom: true })
+        v.key(.Char { ch: 'd' }, none, Msg.VimOp { op: 'd' })
+        v.key(.Char { ch: 'y' }, none, Msg.VimOp { op: 'y' })
+        v.key(.Char { ch: 'c' }, none, Msg.VimOp { op: 'c' })
+        v.key(.Char { ch: 'p' }, none, Msg.PasteLine { above: false })
+        v.key(.Char { ch: 'P' }, shift, Msg.PasteLine { above: true })
+        v.key(.Char { ch: 'u' }, none, Msg.UndoNote)
+        v.key(.Char { ch: '0' }, none, Msg.VimDigit { d: 0 })
+        v.key(.Char { ch: '1' }, none, Msg.VimDigit { d: 1 })
+        v.key(.Char { ch: '2' }, none, Msg.VimDigit { d: 2 })
+        v.key(.Char { ch: '3' }, none, Msg.VimDigit { d: 3 })
+        v.key(.Char { ch: '4' }, none, Msg.VimDigit { d: 4 })
+        v.key(.Char { ch: '5' }, none, Msg.VimDigit { d: 5 })
+        v.key(.Char { ch: '6' }, none, Msg.VimDigit { d: 6 })
+        v.key(.Char { ch: '7' }, none, Msg.VimDigit { d: 7 })
+        v.key(.Char { ch: '8' }, none, Msg.VimDigit { d: 8 })
+        v.key(.Char { ch: '9' }, none, Msg.VimDigit { d: 9 })
+        v.key(.Char { ch: '^' }, shift, Msg.VimMotion { kind: 1 })
+        v.key(.Char { ch: '^' }, none, Msg.VimMotion { kind: 1 })
+        v.key(.Char { ch: '$' }, shift, Msg.VimMotion { kind: 2 })
+        v.key(.Char { ch: '$' }, none, Msg.VimMotion { kind: 2 })
+        v.key(.Char { ch: 'w' }, none, Msg.VimMotion { kind: 5 })
+        v.key(.Char { ch: 'b' }, none, Msg.VimMotion { kind: 6 })
+        v.key(.Char { ch: 'D' }, shift, Msg.VimMotion { kind: 10 })
+        v.key(.Char { ch: 'C' }, shift, Msg.VimMotion { kind: 11 })
+        v.key(.Char { ch: keys.enter_insert }, none, Msg.EnterInsert { after_new_line: false })
+        v.key(.Char { ch: 'a' }, none, Msg.VimMotion { kind: 9 })
+        v.key(.Char { ch: 'A' }, shift, Msg.VimMotion { kind: 7 })
+        v.key(.Char { ch: 'I' }, shift, Msg.VimMotion { kind: 8 })
+        v.key(.Char { ch: keys.new_line_below }, none, Msg.EnterInsert { after_new_line: true })
+        v.key(.Char { ch: 'O' }, shift, Msg.InsertLineAbove)
+        v.key(.Char { ch: keys.delete_line }, none, Msg.DeleteChar)
+        v.key(.Char { ch: 'h' }, none, Msg.VimMotion { kind: 3 })
+        v.key(.Char { ch: 'l' }, none, Msg.VimMotion { kind: 4 })
+        v.key(.Char { ch: 'H' }, shift, Msg.CycleTab { delta: -1 })
+        v.key(.Char { ch: 'L' }, shift, Msg.CycleTab { delta: 1 })
+        v.key(.Char { ch: keys.toggle_zoom }, none, Msg.ToggleZoom)
+        v.key(.Char { ch: keys.cycle_view }, none, Msg.CycleViewMode)
+        v.key(.Char { ch: 'm' }, none, Msg.CycleViewMode)
+        v.key(.Char { ch: keys.toggle_theme }, none, Msg.ToggleTheme)
+        v.key(.Char { ch: keys.reload }, none, Msg.Reload)
+        v.key(.Char { ch: '[' }, none, Msg.ToggleSidebar)
+        v.key(.Char { ch: ']' }, none, Msg.ToggleInspector)
+    }
+}
+
+fn draw(s: App, mut v: ui.View<Msg>) {
+    bind_shortcuts(mut v, s.vim_mode, s.vim_insert, s.cmd_mode, s.keys)
+    let p = palette(s.theme)
+    let cur_ni = active_note_idx(s)
+    let cur_vm = if s.active_pane == 2 && s.split_pane { s.pane2.view_mode } else { s.pane1.view_mode }
+
+    let st_root = v.style(ui.Style { bg: .Some(p.base), animate: true })
+    let st_topbar = v.style(ui.Style {
+        bg: .Some(p.crust),
+        border: .Some(p.surface0),
+        border_w: 1.0,
+        pad: ui.Insets { left: 82.0, top: 6.0, right: 14.0, bottom: 6.0, specified: true },
+        animate: true,
+    })
+    let st_statusbar = v.style(ui.Style {
+        bg: .Some(p.crust),
+        border: .Some(p.surface0),
+        border_w: 1.0,
+        pad: ui.Insets.xy(12.0, 4.0),
+        animate: true,
+    })
+
+    let sb_focused = s.focus == .Sidebar
+    let in_focused = s.focus == .Inspector
+
+    let st_sidebar = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        border: .Some(if sb_focused { p.lavender } else { p.surface0 }),
+        border_w: if sb_focused { 1.5 } else { 1.0 },
+        pad: ui.Insets.all(12.0),
+        clip_children: true,
+        animate: true,
+    })
+    let st_right = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        border: .Some(if in_focused { p.lavender } else { p.surface0 }),
+        border_w: if in_focused { 1.5 } else { 1.0 },
+        pad: ui.Insets.all(12.0),
+        clip_children: true,
+        animate: true,
+    })
+    let st_brand = v.style(ui.Style { color: .Some(p.lavender), font: ui.Font.sized(14.5, 1) })
+    let st_meta = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.5, 0) })
+    let st_section = v.style(ui.Style { color: .Some(p.peach), font: ui.Font.sized(11.0, 1) })
+    let st_title = v.style(ui.Style { color: .Some(p.lavender), font: ui.Font.sized(22.0, 1) })
+    let st_hr = v.style(ui.Style { bg: .Some(p.surface0) })
+
+    let st_field = v.style(ui.Style {
+        bg: .Some(p.crust),
+        hover_bg: .Some(p.base),
+        border: .Some(p.surface1),
+        hover_border: .Some(p.lavender),
+        border_w: 1.0,
+        radius: 8.0,
+        color: .Some(p.text),
+        pad: ui.Insets.xy(10.0, 6.0),
+        animate: true,
+    })
+    let st_item = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        hover_bg: .Some(p.surface0),
+        pressed_bg: .Some(p.surface1),
+        radius: 7.0,
+        color: .Some(p.text),
+        pad: ui.Insets.xy(9.0, 5.0),
+        font: ui.Font.sized(13.0, 0),
+        animate: true,
+    })
+    let st_item_sel = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        border: .Some(p.lavender),
+        border_w: 1.0,
+        radius: 7.0,
+        color: .Some(p.lavender),
+        pad: ui.Insets.xy(9.0, 5.0),
+        font: ui.Font.sized(13.0, 1),
+        animate: true,
+    })
+    let st_chip = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        hover_bg: .Some(p.surface1),
+        pressed_bg: .Some(p.surface2),
+        radius: 6.0,
+        color: .Some(p.subtext),
+        pad: ui.Insets.xy(8.0, 3.5),
+        font: ui.Font.sized(11.5, 0),
+        animate: true,
+    })
+    let st_chip_sel = v.style(ui.Style {
+        bg: .Some(p.lavender),
+        radius: 6.0,
+        color: .Some(p.crust),
+        pad: ui.Insets.xy(8.0, 3.5),
+        font: ui.Font.sized(11.5, 1),
+        animate: true,
+    })
+    let st_pill_green = v.style(ui.Style {
+        bg: .Some(p.green),
+        radius: 5.0,
+        color: .Some(p.crust),
+        pad: ui.Insets.xy(7.0, 2.0),
+        font: ui.Font.sized(11.0, 1),
+        animate: true,
+    })
+    let st_pill_peach = v.style(ui.Style {
+        bg: .Some(p.peach),
+        radius: 5.0,
+        color: .Some(p.crust),
+        pad: ui.Insets.xy(7.0, 2.0),
+        font: ui.Font.sized(11.0, 1),
+        animate: true,
+    })
+    let st_pill_lav = v.style(ui.Style {
+        bg: .Some(p.lavender),
+        radius: 5.0,
+        color: .Some(p.crust),
+        pad: ui.Insets.xy(7.0, 2.0),
+        font: ui.Font.sized(11.0, 1),
+        animate: true,
+    })
+    let st_pill_meta = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        radius: 5.0,
+        color: .Some(p.subtext),
+        pad: ui.Insets.xy(7.0, 2.0),
+        font: ui.Font.sized(11.0, 0),
+    })
+    let st_pill_tag = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        hover_bg: .Some(p.mauve),
+        radius: 999.0,
+        color: .Some(p.mauve),
+        hover_color: .Some(p.crust),
+        pad: ui.Insets.xy(8.0, 2.5),
+        font: ui.Font.sized(11.0, 1),
+        animate: true,
+    })
+    let st_link_btn = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        hover_bg: .Some(p.surface1),
+        radius: 6.0,
+        color: .Some(p.sapphire),
+        pad: ui.Insets.xy(8.0, 4.0),
+        font: ui.Font.sized(12.0, 0),
+        animate: true,
+    })
+    let st_link_sel = v.style(ui.Style {
+        bg: .Some(p.surface1),
+        border: .Some(p.sapphire),
+        border_w: 1.0,
+        radius: 6.0,
+        color: .Some(p.lavender),
+        pad: ui.Insets.xy(8.0, 4.0),
+        font: ui.Font.sized(12.0, 1),
+        animate: true,
+    })
+
+    let filtered = filter_notes(s.vault.notes.view_of(), s.query, s.folder)
+    let sb_w = if s.show_sidebar && !s.zoomed { 270.0 } else { 0.0 }
+    let in_w = if s.show_inspector && !s.zoomed { 236.0 } else { 0.0 }
+
+    v.col("shell", ui.Box { w: .Fill, h: .Fill, style: st_root }) { mut v =>
+        // UNIFIED MACOS TITLEBAR
+        v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, justify: .SpaceBetween, align: .Center, style: st_topbar }) { mut v =>
+            v.row("tb_l", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.button_styled("btn_sb", if s.show_sidebar && !s.zoomed { "◧" } else { "◨" }, st_chip, Msg.ToggleSidebar)
+                v.button_styled("btn_back", "‹", st_chip, Msg.NavBack)
+                v.button_styled("btn_fwd", "›", st_chip, Msg.NavForward)
+                v.text("brand", "folio", st_brand)
+            }
+
+            v.row("tb_mid", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                v.button_styled("vm_prev", "Preview", if cur_vm == .Preview { st_chip_sel } else { st_chip }, Msg.SetViewMode { mode: .Preview })
+                v.button_styled("vm_split", "Split", if cur_vm == .Split { st_chip_sel } else { st_chip }, Msg.SetViewMode { mode: .Split })
+                v.button_styled("vm_edit", "Edit", if cur_vm == .Edit { st_chip_sel } else { st_chip }, Msg.SetViewMode { mode: .Edit })
+                v.button_styled("btn_sp", if s.split_pane { "⊞ 2 Panes" } else { "⊞ Split Pane" }, if s.split_pane { st_chip_sel } else { st_chip }, Msg.ToggleSplitPane)
+            }
+
+            v.row("tb_r", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.button_styled("btn_zoom", if s.zoomed { "Unzoom" } else { "Zen" }, if s.zoomed { st_chip_sel } else { st_chip }, Msg.ToggleZoom)
+                v.button_styled("btn_theme", theme_display_name(s.theme), st_chip, Msg.ToggleTheme)
+                v.button_styled("btn_vim", if s.vim_mode { "VIM" } else { "STD" }, if s.vim_mode { st_pill_green } else { st_chip }, Msg.ToggleVim)
+                v.button_styled("btn_help", "?", if s.show_help { st_chip_sel } else { st_chip }, Msg.ToggleHelp)
+                v.button_styled("btn_insp", if s.show_inspector && !s.zoomed { "◨" } else { "◧" }, st_chip, Msg.ToggleInspector)
+            }
+        }
+
+        // WORKSPACE
+        v.row("workspace", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            // LEFT SIDEBAR
+            v.col("sidebar", ui.Box { w: .Fixed { pt: sb_w }, h: .Fill, gap: 8.0, style: st_sidebar }) { mut v =>
+                v.spring_size()
+                if s.show_sidebar && !s.zoomed {
+                    v.row("sb_hdr", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text("sb_lbl", "VAULT", st_section)
+                        v.text("count", "${filtered.len()} / ${s.vault.notes.len()}", st_meta)
+                    }
+
+                    v.field("search", "Search notes (⌘K or /)...", s.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: st_field }, { move q =>
+                        Msg.SetQuery { text: move q }
+                    })
+
+                    v.row("chips1", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        v.button_styled("f_all", "All", if s.folder.is_empty() { st_chip_sel } else { st_chip }, Msg.SetFolder { folder: "" })
+                        v.button_styled("f_qn", "Quick", if s.folder == "00 Quick Notes" { st_chip_sel } else { st_chip }, Msg.SetFolder { folder: "00 Quick Notes" })
+                        v.button_styled("f_pr", "Projects", if s.folder == "01 Project" { st_chip_sel } else { st_chip }, Msg.SetFolder { folder: "01 Project" })
+                    }
+                    v.row("chips2", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        v.button_styled("f_ar", "Areas", if s.folder == "02 Areas" { st_chip_sel } else { st_chip }, Msg.SetFolder { folder: "02 Areas" })
+                        v.button_styled("f_rs", "Resources", if s.folder == "03 Resources" { st_chip_sel } else { st_chip }, Msg.SetFolder { folder: "03 Resources" })
+                        v.button_styled("f_ac", "Archive", if s.folder == "04 Archive" { st_chip_sel } else { st_chip }, Msg.SetFolder { folder: "04 Archive" })
+                    }
+
+                    let tree_rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
+                    let st_folder = v.style(ui.Style {
+                        bg: .Some(p.mantle),
+                        hover_bg: .Some(p.surface0),
+                        radius: 6.0,
+                        color: .Some(p.peach),
+                        pad: ui.Insets.xy(6.0, 4.0),
+                        font: ui.Font.sized(12.5, 1),
+                        animate: true,
+                    })
+                    let st_folder_sel = v.style(ui.Style {
+                        bg: .Some(p.surface0),
+                        border: .Some(p.peach),
+                        border_w: 1.0,
+                        radius: 6.0,
+                        color: .Some(p.peach),
+                        pad: ui.Insets.xy(6.0, 4.0),
+                        font: ui.Font.sized(12.5, 1),
+                        animate: true,
+                    })
+                    let st_tree_line = v.style(ui.Style { bg: .Some(p.surface1) })
+                    let searching = !s.query.trim().is_empty()
+
+                    v.col("note_list", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                        let window: u64 = 18
+                        let start = if s.sidebar_scroll < tree_rows.len() { s.sidebar_scroll } else { 0 }
+                        let end = if start + window < tree_rows.len() { start + window } else { tree_rows.len() }
+                        if start > 0 {
+                            v.text("above_notes", "↑ $start above", st_meta)
+                        }
+                        for i in start..end {
+                            let .Some(row) = tree_rows.get_view(i) else { continue }
+                            let is_cursor = i == s.sidebar_row
+                            if row.is_folder {
+                                let is_open = s.expanded.contains(row.folder) || !s.folder.is_empty()
+                                let icon = if is_open { "▾" } else { "▸" }
+                                let lbl = "$icon  ${row.folder}  (${row.count})"
+                                v.button_box("fld_$i", lbl, .Fill, .Hug, if is_cursor { st_folder_sel } else { st_folder }, Msg.ToggleFolder { folder: row.folder.clone() })
+                            } else {
+                                let ni = row.note_idx
+                                let .Some(note) = s.vault.notes.get_view(ni) else { continue }
+                                let is_sel = ni == cur_ni || is_cursor
+                                if searching {
+                                    v.button_box("n_$ni", note.title, .Fill, .Hug, if is_sel { st_item_sel } else { st_item }, Msg.SelectNote { idx: ni })
+                                } else {
+                                    v.row("tr_$ni", ui.Box { w: .Fill, gap: 0.0, align: .Center }) { mut v =>
+                                        v.rect("tp_$ni", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 28.0 } })
+                                        if row.is_last {
+                                            v.col("tlc_$ni", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 28.0 }, gap: 0.0 }) { mut v =>
+                                                v.rect("tlt_$ni", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 15.0 }, style: st_tree_line })
+                                                v.rect("tlb_$ni", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 13.0 } })
+                                            }
+                                        } else {
+                                            v.rect("tl_$ni", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 28.0 }, style: st_tree_line })
+                                        }
+                                        v.rect("th_$ni", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 1.0 }, style: st_tree_line })
+                                        v.rect("tg_$ni", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 28.0 } })
+                                        v.button_box("n_$ni", note.title, .Fill, .Hug, if is_sel { st_item_sel } else { st_item }, Msg.SelectNote { idx: ni })
+                                    }
+                                }
+                            }
+                        }
+                        if end < tree_rows.len() {
+                            v.text("more_notes", "↓ ${tree_rows.len() - end} below", st_meta)
+                        }
+                    }
+                }
+            }
+
+            // CENTER AREA (Help card OR 1-2 Editor Panes)
+            if s.show_help {
+                let st_help_wrap = v.style(ui.Style { bg: .Some(p.base), pad: ui.Insets.all(24.0) })
+                let st_help_card = v.style(ui.Style {
+                    bg: .Some(p.mantle),
+                    border: .Some(p.lavender),
+                    border_w: 1.5,
+                    radius: 12.0,
+                    pad: ui.Insets.all(22.0),
+                    fade_enter: true,
+                })
+                let st_hk_k = v.style(ui.Style { color: .Some(p.lavender), font: ui.Font.sized(13.0, 1) })
+                let st_hk_v = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(13.0, 0) })
+                v.col("help_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, style: st_help_wrap }) { mut v =>
+                    v.col("help_card", ui.Box { w: .Fill, max_w: 600.0, gap: 8.0, style: st_help_card }) { mut v =>
+                        v.row("hk_hdr", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                            v.text("hk_title", "Keyboard Shortcuts", st_title)
+                            v.button_styled("hk_close", "Esc / ?", st_chip, Msg.ToggleHelp)
+                        }
+                        v.rect("hk_hr", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
+                        v.text("hk_s1", "PANES & TABS (TMUX)", st_section)
+                        v.row("hk1", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk1k", "Ctrl+h / Ctrl+l / Tab", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk1v", "Switch pane (Sidebar ↔ Pane 1 ↔ Pane 2 ↔ Inspector)", st_hk_v) }
+                        v.row("hk2", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk2k", "⌘D", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk2v", "Toggle 2-pane split (2 independent notes)", st_hk_v) }
+                        v.row("hk3", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk3k", "⌘T / ⌘W / H / L", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk3v", "New tab / Close tab / Prev & Next tab", st_hk_v) }
+                        v.row("hk4", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk4k", "z / [ / ]", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk4v", "Zen zoom / Toggle Sidebar & Inspector", st_hk_v) }
+                        v.text("hk_s2", "VIM EDITING & VIEW", st_section)
+                        v.row("hk5", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5k", "j / k / g / G", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5v", "Move line cursor in Editor (or tree in Sidebar)", st_hk_v) }
+                        v.row("hk5b", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5bk", "i / a / Enter / ${s.keys.escape_seq} / Esc", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5bv", "Enter INSERT mode on cursor line / Exit to NORMAL", st_hk_v) }
+                        v.row("hk5c", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5ck", "dd / yy / cc / p / P / u", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5cv", "Delete / Yank / Change line · Paste below/above · Undo", st_hk_v) }
+                        v.row("hk5d", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5dk", ":w / :q / :wq / :<line>", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5dv", "Ex commands (:new, :sp, :vsp, :theme, :keys, :12)", st_hk_v) }
+                        v.row("hk6", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk6k", "e / m / ⌘S", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk6v", "Cycle Preview / Split / Edit  ·  Save to disk", st_hk_v) }
+                        v.row("hk7", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk7k", "/  or  ⌘K", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk7v", "Search notes + yellow inline highlight", st_hk_v) }
+                        v.row("hk8", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk8k", "t / ⇧⌘V / ⌘Q", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk8v", "Dark/Light theme / Vim mode / Quit", st_hk_v) }
+                        v.rect("hk_hr2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
+                        v.row("hk_cfg", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                            v.text("hk_cfg_p", "Config: ~/.config/folio/keybindings.conf (r to reload)", st_meta)
+                            v.button_styled("hk_cfg_open", "Edit Keybindings", st_chip, Msg.OpenKeyConfig)
+                        }
+                    }
+                }
+            } else {
+                v.row("panes_area", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+                    draw_editor_pane(mut v, s, s.pane1, 1, s.focus == .Pane1, p)
+                    if s.split_pane {
+                        draw_editor_pane(mut v, s, s.pane2, 2, s.focus == .Pane2, p)
+                    }
+                }
+            }
+
+            // RIGHT BACKLINKS & TAGS INSPECTOR
+            v.col("inspector", ui.Box { w: .Fixed { pt: in_w }, h: .Fill, gap: 10.0, style: st_right }) { mut v =>
+                v.spring_size()
+                if s.show_inspector && !s.zoomed && cur_ni < s.vault.notes.len() {
+                    let .Some(note) = s.vault.notes.get_view(cur_ni) else { return }
+                    let bl_count = note.backlinks.len()
+
+                    v.text("bl_hdr", "BACKLINKS ($bl_count)", st_section)
+                    if bl_count == 0 {
+                        v.text("bl_none", "No backlinks", st_meta)
+                    } else {
+                        for bi in 0..bl_count {
+                            let bidx = note.backlinks[bi]
+                            let .Some(bn) = s.vault.notes.get_view(bidx) else { continue }
+                            let is_cur = in_focused && s.insp_sel == bi
+                            v.button_box("bl_$bi", bn.title, .Fill, .Hug, if is_cur { st_link_sel } else { st_link_btn }, Msg.SelectNote { idx: bidx })
+                        }
+                    }
+
+                    v.text("ol_hdr", "LINKS (${note.links.len()})", st_section)
+                    if note.links.len() == 0 {
+                        v.text("ol_none", "No outgoing links", st_meta)
+                    } else {
+                        let lim = if note.links.len() > 20 { 20u64 } else { note.links.len() }
+                        for li in 0..lim {
+                            let .Some(lk) = note.links.get_view(li) else { continue }
+                            let is_cur = in_focused && s.insp_sel == (bl_count + li)
+                            v.button_box("ol_$li", "[[$lk]]", .Fill, .Hug, if is_cur { st_link_sel } else { st_link_btn }, Msg.JumpTitle { title: lk.to_owned() })
+                        }
+                    }
+
+                    v.text("tg_hdr", "TAGS (${note.tags.len()})", st_section)
+                    if note.tags.len() == 0 {
+                        v.text("tg_none", "No tags", st_meta)
+                    } else {
+                        let lim = if note.tags.len() > 20 { 20u64 } else { note.tags.len() }
+                        for ti in 0..lim {
+                            let .Some(tg) = note.tags.get_view(ti) else { continue }
+                            v.button_box("tg_$ti", tg, .Fill, .Hug, st_pill_tag, Msg.SetQuery { text: tg.to_owned() })
+                        }
+                    }
+                }
+            }
+        }
+
+        // TMUX STATUSLINE / VIM EX COMMAND BAR
+        v.row("statusbar", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, justify: .SpaceBetween, align: .Center, style: st_statusbar }) { mut v =>
+            if s.cmd_mode {
+                let st_cmd = v.style(ui.Style {
+                    bg: .Some(p.crust),
+                    color: .Some(p.text),
+                    pad: ui.Insets.xy(4.0, 2.0),
+                    font: ui.Font.sized(12.5, ui.FACE_MONO),
+                })
+                let st_colon = v.style(ui.Style {
+                    color: .Some(p.peach),
+                    font: ui.Font.sized(13.0, ui.FACE_MONO),
+                })
+                v.text("cmd_colon", ":", st_colon)
+                v.field("cmd_input", "w, q, wq, sp, vsp, new, keys, 12...", s.cmd_buf, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: st_cmd }, { move t =>
+                    Msg.SetCmdBuf { text: move t }
+                })
+            } else {
+                v.row("sb_l", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    let mode_lbl = if !s.vim_mode { "STD" } else if s.vim_insert { "INSERT" } else { "NORMAL" }
+                    let mode_st = if !s.vim_mode { st_pill_meta } else if s.vim_insert { st_pill_peach } else { st_pill_green }
+                    v.row("st_mode_w", ui.Box { w: .Hug, align: .Center, style: mode_st }) { mut v =>
+                        v.text("st_mode", mode_lbl, mode_st)
+                    }
+                    let pane_name = match s.focus {
+                        .Sidebar => "SIDEBAR"
+                        .Pane1 => "PANE 1"
+                        .Pane2 => "PANE 2"
+                        .Inspector => "INSPECTOR"
+                    }
+                    v.row("st_pane_w", ui.Box { w: .Hug, align: .Center, style: st_pill_lav }) { mut v =>
+                        v.text("st_pane", pane_name, st_pill_lav)
+                    }
+                    if s.focus == .Pane1 || s.focus == .Pane2 {
+                        v.row("st_ln_w", ui.Box { w: .Hug, align: .Center, style: st_pill_meta }) { mut v =>
+                            v.text("st_ln", "Ln ${s.editor_line + 1}, Col ${s.editor_col + 1}", st_pill_meta)
+                        }
+                    }
+                    if s.vim_count > 0 || !s.vim_pending.is_empty() {
+                        let pend_lbl = if s.vim_count > 0 { "${s.vim_count}${s.vim_pending}" } else { s.vim_pending.clone() }
+                        v.row("st_pend_w", ui.Box { w: .Hug, align: .Center, style: st_pill_peach }) { mut v =>
+                            v.text("st_pend", pend_lbl, st_pill_peach)
+                        }
+                    }
+                    if !s.status.is_empty() {
+                        v.text("st_msg", s.status, st_meta)
+                    }
+                }
+                v.text("st_hints", "j/k line · i/o/cc edit · dd/yy/p · u undo · :w/:q · jk/Esc · ? help", st_meta)
+            }
+        }
+    }
+}
+

@@ -1,0 +1,991 @@
+namespace folio
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    provide { std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let home = std.sys.Env.var("HOME") ?? "."
+        let vault_root = "$home/obsidian-vault"
+        let bench_only = false
+        for i in 0..args.len() {
+            let .Some(a) = args.get_view(i) else { continue }
+            if a == "--bench" {
+                bench_only = true
+            } else if !a.starts_with("-") {
+                vault_root = a.to_owned()
+            }
+        }
+
+        let t0 = std.perf.now_ns()
+        let vault = load_vault(vault_root)
+        let elapsed_ms = (std.perf.now_ns() - t0) / 1000000
+
+        if bench_only {
+            let total_links: u64 = 0
+            let total_bl: u64 = 0
+            for i in 0..vault.notes.len() {
+                total_links += vault.notes[i].links.len()
+                total_bl += vault.notes[i].backlinks.len()
+            }
+            std.sys.Stdio.write_out("indexed ${vault.notes.len()} notes, $total_links wikilinks, $total_bl backlinks in ${elapsed_ms}ms\n")?
+            return 0
+        }
+
+        let keys = load_key_config(home)
+        let init_theme = keys.theme.clone()
+        let start_idx = find_note_by_title(vault.notes.view_of(), "Home") ?? 0
+        let second_idx = if start_idx + 1 < vault.notes.len() { start_idx + 1 } else { 0 }
+        let app = App {
+            vault: move vault,
+            home: move home,
+            keys: move keys,
+            pane1: EditorPane { tabs: [start_idx], active_tab: 0, view_mode: .Preview },
+            pane2: EditorPane { tabs: [second_idx], active_tab: 0, view_mode: .Preview },
+            split_pane: false,
+            active_pane: 1,
+            dirty_notes: Set.new(),
+            inline_edit_line: .None,
+            editor_line: 0,
+            editor_col: 0,
+            cur_field: ui.TextField {},
+            vim_insert: false,
+            vim_count: 0,
+            vim_pending: "",
+            vim_yank: "",
+            undo_note: 0,
+            undo_stack: [],
+            cmd_mode: false,
+            cmd_buf: "",
+            sidebar_row: 0,
+            sidebar_scroll: 0,
+            expanded: Set.new(),
+            insp_sel: 0,
+            history: [start_idx],
+            hist_pos: 0,
+            query: "",
+            folder: "",
+            focus: .Sidebar,
+            vim_mode: true,
+            theme: move init_theme,
+            show_sidebar: true,
+            show_inspector: true,
+            show_help: false,
+            zoomed: false,
+            status: "indexed in ${elapsed_ms}ms",
+        }
+
+        provide { ui.WindowHost } {
+            ui.app.run("folio", 1320.0, 840.0, move app, draw, { mut s, move msg, mut cmds =>
+                match move msg {
+                    Msg.SelectNote { idx } => {
+                        // Open in its own tab (or switch to existing tab), just like md.mifwar.com!
+                        if s.active_pane == 2 && s.split_pane {
+                            open_note_in_pane(mut s.pane2, idx, true)
+                        } else {
+                            open_note_in_pane(mut s.pane1, idx, true)
+                        }
+                        s.inline_edit_line = .None
+                        s.editor_line = 0
+                        s.editor_col = 0
+                        s.vim_insert = false
+                        s.insp_sel = 0
+                        s.show_help = false
+                        s.status = ""
+                        sync_cur_field(mut s)
+                    }
+                    Msg.StartInlineEdit { pane, note_idx, line_idx } => {
+                        s.active_pane = pane
+                        s.focus = if pane == 2 && s.split_pane { .Pane2 } else { .Pane1 }
+                        s.editor_line = line_idx
+                        s.inline_edit_line = .Some(line_idx)
+                        s.vim_insert = true
+                        cmds.focus(inline_field_id(pane, note_idx, line_idx))
+                    }
+                    Msg.EnterInsert { after_new_line } => {
+                        if s.focus != .Pane1 && s.focus != .Pane2 {
+                            s.focus = if s.active_pane == 2 && s.split_pane { .Pane2 } else { .Pane1 }
+                        }
+                        let ni = active_note_idx(s)
+                        if ni >= s.vault.notes.len() { return }
+                        let pid = active_pane_id(s)
+                        let vm = active_view_mode(s)
+                        let lines = split_lines_exact(s.vault.notes[ni].body)
+                        if after_new_line {
+                            push_undo(mut s, ni)
+                            let insert_at = if s.editor_line + 1 <= lines.len() { s.editor_line + 1 } else { lines.len() }
+                            let out: Vec<str> = []
+                            for i in 0..lines.len() {
+                                let .Some(l) = lines.get_cloned(i) else { continue }
+                                out.push(move l)
+                                if i + 1 == insert_at { out.push("") }
+                            }
+                            if lines.len() == 0 { out.push("") }
+                            s.vault.notes[ni].body = std.text.join(out, "\n")
+                            let _ = s.dirty_notes.insert(ni)
+                            s.editor_line = insert_at
+                            s.editor_col = 0
+                        } else {
+                            if lines.len() == 0 {
+                                s.vault.notes[ni].body = ""
+                                s.editor_line = 0
+                            } else if s.editor_line >= lines.len() {
+                                s.editor_line = lines.len() - 1
+                            }
+                        }
+                        s.vim_insert = true
+                        sync_cur_field(mut s)
+                        if vm == .Preview {
+                            s.inline_edit_line = .Some(s.editor_line)
+                        }
+                        cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                    }
+                    Msg.InsertLineAbove => {
+                        if s.focus != .Pane1 && s.focus != .Pane2 { return }
+                        let ni = active_note_idx(s)
+                        if ni >= s.vault.notes.len() { return }
+                        push_undo(mut s, ni)
+                        let pid = active_pane_id(s)
+                        let vm = active_view_mode(s)
+                        let lines = split_lines_exact(s.vault.notes[ni].body)
+                        let at = if s.editor_line <= lines.len() { s.editor_line } else { lines.len() }
+                        let out: Vec<str> = []
+                        for i in 0..lines.len() {
+                            if i == at { out.push("") }
+                            let .Some(l) = lines.get_cloned(i) else { continue }
+                            out.push(move l)
+                        }
+                        if at == lines.len() { out.push("") }
+                        s.vault.notes[ni].body = std.text.join(out, "\n")
+                        let _ = s.dirty_notes.insert(ni)
+                        s.editor_line = at
+                        s.editor_col = 0
+                        s.vim_insert = true
+                        sync_cur_field(mut s)
+                        if vm == .Preview {
+                            s.inline_edit_line = .Some(s.editor_line)
+                        }
+                        cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                    }
+                    Msg.DeleteChar => {
+                        let cnt = if s.vim_count == 0 { 1u64 } else { s.vim_count }
+                        s.vim_count = 0
+                        s.vim_pending = ""
+                        if s.focus != .Pane1 && s.focus != .Pane2 { return }
+                        let ni = active_note_idx(s)
+                        if ni >= s.vault.notes.len() { return }
+                        let lines = split_lines_exact(s.vault.notes[ni].body)
+                        if s.editor_line >= lines.len() { return }
+                        let ln = lines.get_cloned(s.editor_line) ?? ""
+                        if ln.is_empty() { return }
+                        let del_col = clamp_normal_col(s.editor_col, ln.len())
+                        let del_end = if del_col + cnt <= ln.len() { del_col + cnt } else { ln.len() }
+                        push_undo(mut s, ni)
+                        let pre: str = "${ln[0..del_col]}"
+                        let suf: str = "${ln[del_end..ln.len()]}"
+                        let next_ln = "$pre$suf"
+                        let out: Vec<str> = []
+                        for i in 0..lines.len() {
+                            if i == s.editor_line { out.push(next_ln.clone()) }
+                            else if lines.get_cloned(i) is .Some(l) { out.push(move l) }
+                        }
+                        s.vault.notes[ni].body = std.text.join(out, "\n")
+                        let _ = s.dirty_notes.insert(ni)
+                        s.editor_col = clamp_normal_col(del_col, next_ln.len())
+                        sync_cur_field(mut s)
+                    }
+                    Msg.VimDigit { d } => {
+                        if d == 0 && s.vim_count == 0 {
+                            // 0 without a preceding count: start of line (or d0 / c0)
+                            let pend = s.vim_pending.clone()
+                            s.vim_pending = ""
+                            if s.focus != .Pane1 && s.focus != .Pane2 { return }
+                            let ni = active_note_idx(s)
+                            if ni >= s.vault.notes.len() { return }
+                            if pend == "d" || pend == "c" {
+                                let lines = split_lines_exact(s.vault.notes[ni].body)
+                                if s.editor_line >= lines.len() { return }
+                                let ln = lines.get_cloned(s.editor_line) ?? ""
+                                let cut = clamp_normal_col(s.editor_col, ln.len())
+                                push_undo(mut s, ni)
+                                let suf: str = "${ln[cut..ln.len()]}"
+                                let out: Vec<str> = []
+                                for i in 0..lines.len() {
+                                    if i == s.editor_line { out.push(suf.clone()) }
+                                    else if lines.get_cloned(i) is .Some(l) { out.push(move l) }
+                                }
+                                s.vault.notes[ni].body = std.text.join(out, "\n")
+                                let _ = s.dirty_notes.insert(ni)
+                                s.editor_col = 0
+                                if pend == "c" {
+                                    s.vim_insert = true
+                                    sync_cur_field(mut s)
+                                    let pid = active_pane_id(s)
+                                    let vm = active_view_mode(s)
+                                    if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
+                                    cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                                } else {
+                                    sync_cur_field(mut s)
+                                }
+                            } else {
+                                s.editor_col = 0
+                                sync_cur_field(mut s)
+                            }
+                            return
+                        }
+                        if s.vim_count < 10000 {
+                            s.vim_count = s.vim_count * 10 + d
+                        }
+                    }
+                    Msg.VimMotion { kind } => {
+                        let cnt = if s.vim_count == 0 { 1u64 } else { s.vim_count }
+                        s.vim_count = 0
+                        let pend = s.vim_pending.clone()
+                        s.vim_pending = ""
+                        // h/l in Sidebar still cycle PARA folders!
+                        if s.focus != .Pane1 && s.focus != .Pane2 {
+                            if kind == 3 || kind == 4 {
+                                let delta: i64 = if kind == 3 { -1 } else { 1 }
+                                let folders = para_folders()
+                                let cur: i64 = 0
+                                for i in 0..folders.len() {
+                                    if folders.get_view(i) is .Some(fl) {
+                                        if fl == s.folder { cur = i.to_i64(); break }
+                                    }
+                                }
+                                let n = folders.len().to_i64()
+                                let next = ((cur + delta) % n + n) % n
+                                s.folder = folders.get_cloned(next.to_u64()) ?? ""
+                                s.sidebar_row = 0
+                                s.sidebar_scroll = 0
+                                let f = filter_notes(s.vault.notes.view_of(), s.query, s.folder)
+                                if f.len() > 0 { push_history(mut s, f[0]) }
+                            }
+                            return
+                        }
+                        let ni = active_note_idx(s)
+                        if ni >= s.vault.notes.len() { return }
+                        let ln = active_line_text(s)
+                        let n = ln.len()
+                        let pid = active_pane_id(s)
+                        let vm = active_view_mode(s)
+                        // Handle d$, c$, dw, cw inline operator-motions!
+                        if (pend == "d" || pend == "c") && (kind == 2 || kind == 5) {
+                            let lines = split_lines_exact(s.vault.notes[ni].body)
+                            if s.editor_line >= lines.len() { return }
+                            push_undo(mut s, ni)
+                            let start_c = clamp_normal_col(s.editor_col, n)
+                            let end_c = if kind == 2 {
+                                n
+                            } else {
+                                let c = start_c
+                                for _ in 0..cnt {
+                                    while c < n && is_word_byte(ln.byte(c)) { c += 1 }
+                                    while c < n && !is_word_byte(ln.byte(c)) { c += 1 }
+                                }
+                                c
+                            }
+                            let pre: str = "${ln[0..start_c]}"
+                            let suf: str = "${ln[end_c..n]}"
+                            let next_ln = "$pre$suf"
+                            let out: Vec<str> = []
+                            for i in 0..lines.len() {
+                                if i == s.editor_line { out.push(next_ln.clone()) }
+                                else if lines.get_cloned(i) is .Some(l) { out.push(move l) }
+                            }
+                            s.vault.notes[ni].body = std.text.join(out, "\n")
+                            let _ = s.dirty_notes.insert(ni)
+                            if pend == "c" {
+                                s.vim_insert = true
+                                s.editor_col = start_c
+                                sync_cur_field(mut s)
+                                if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
+                                cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                            } else {
+                                s.editor_col = clamp_normal_col(start_c, next_ln.len())
+                                sync_cur_field(mut s)
+                            }
+                            return
+                        }
+                        if kind == 0 {
+                            s.editor_col = 0
+                            sync_cur_field(mut s)
+                        } else if kind == 1 {
+                            let c: u64 = 0
+                            while c < n && (ln.byte(c) == ' ' || ln.byte(c) == '\t') { c += 1 }
+                            s.editor_col = c
+                            sync_cur_field(mut s)
+                        } else if kind == 2 {
+                            s.editor_col = clamp_normal_col(n, n)
+                            sync_cur_field(mut s)
+                        } else if kind == 3 {
+                            if s.editor_col >= cnt { s.editor_col -= cnt } else { s.editor_col = 0 }
+                            sync_cur_field(mut s)
+                        } else if kind == 4 {
+                            s.editor_col = clamp_normal_col(s.editor_col + cnt, n)
+                            sync_cur_field(mut s)
+                        } else if kind == 5 {
+                            // w: next word start (repeated cnt times)
+                            let c = clamp_normal_col(s.editor_col, n)
+                            for _ in 0..cnt {
+                                while c < n && is_word_byte(ln.byte(c)) { c += 1 }
+                                while c < n && !is_word_byte(ln.byte(c)) { c += 1 }
+                            }
+                            s.editor_col = clamp_normal_col(c, n)
+                            sync_cur_field(mut s)
+                        } else if kind == 6 {
+                            // b: previous word start (repeated cnt times)
+                            let c = clamp_normal_col(s.editor_col, n)
+                            for _ in 0..cnt {
+                                if c > 0 { c -= 1 }
+                                while c > 0 && !is_word_byte(ln.byte(c)) { c -= 1 }
+                                while c > 0 && is_word_byte(ln.byte(c - 1)) { c -= 1 }
+                            }
+                            s.editor_col = c
+                            sync_cur_field(mut s)
+                        } else if kind == 7 {
+                            // A: append at end of line
+                            s.vim_insert = true
+                            s.editor_col = n
+                            sync_cur_field(mut s)
+                            if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
+                            cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                        } else if kind == 8 {
+                            // I: insert at first non-whitespace
+                            let c: u64 = 0
+                            while c < n && (ln.byte(c) == ' ' || ln.byte(c) == '\t') { c += 1 }
+                            s.vim_insert = true
+                            s.editor_col = c
+                            sync_cur_field(mut s)
+                            if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
+                            cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                        } else if kind == 9 {
+                            // a: append after cursor
+                            s.vim_insert = true
+                            if s.editor_col < n { s.editor_col += 1 }
+                            sync_cur_field(mut s)
+                            if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
+                            cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                        } else if kind == 10 || kind == 11 {
+                            // D / C: delete from col to end of line
+                            let lines = split_lines_exact(s.vault.notes[ni].body)
+                            if s.editor_line >= lines.len() { return }
+                            push_undo(mut s, ni)
+                            let cut_at = clamp_normal_col(s.editor_col, n)
+                            let pre: str = "${ln[0..cut_at]}"
+                            let out: Vec<str> = []
+                            for i in 0..lines.len() {
+                                if i == s.editor_line { out.push(pre.clone()) }
+                                else if lines.get_cloned(i) is .Some(l) { out.push(move l) }
+                            }
+                            s.vault.notes[ni].body = std.text.join(out, "\n")
+                            let _ = s.dirty_notes.insert(ni)
+                            if kind == 11 {
+                                s.vim_insert = true
+                                s.editor_col = cut_at
+                                sync_cur_field(mut s)
+                                if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
+                                cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                            } else {
+                                s.editor_col = clamp_normal_col(cut_at, pre.len())
+                                sync_cur_field(mut s)
+                            }
+                        }
+                    }
+                    Msg.VimOp { op } => {
+                        if op == 'g' {
+                            if s.vim_pending == "g" {
+                                s.vim_pending = ""
+                                if s.focus == .Pane1 || s.focus == .Pane2 {
+                                    s.editor_line = 0
+                                } else {
+                                    let rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
+                                    if rows.len() > 0 {
+                                        s.sidebar_row = 0
+                                        sync_tree_scroll(mut s, rows.len())
+                                        if rows.get_view(0) is .Some(row) {
+                                            if !row.is_folder { push_history(mut s, row.note_idx) }
+                                        }
+                                    }
+                                }
+                            } else {
+                                s.vim_pending = "g"
+                            }
+                            return
+                        }
+                        if s.focus != .Pane1 && s.focus != .Pane2 {
+                            s.vim_pending = ""
+                            return
+                        }
+                        let ni = active_note_idx(s)
+                        if ni >= s.vault.notes.len() { return }
+                        if op == 'd' || op == 'y' || op == 'c' {
+                            let op_str = if op == 'd' { "d" } else if op == 'y' { "y" } else { "c" }
+                            if s.vim_pending == op_str {
+                                let cnt = if s.vim_count == 0 { 1u64 } else { s.vim_count }
+                                s.vim_count = 0
+                                s.vim_pending = ""
+                                apply_line_range_op(mut s, op_str, s.editor_line, s.editor_line + cnt - 1, mut cmds)
+                            } else {
+                                s.vim_pending = op_str
+                            }
+                        }
+                    }
+                    Msg.PasteLine { above } => {
+                        let cnt = if s.vim_count == 0 { 1u64 } else { s.vim_count }
+                        s.vim_count = 0
+                        s.vim_pending = ""
+                        if s.focus != .Pane1 && s.focus != .Pane2 { return }
+                        let ni = active_note_idx(s)
+                        if ni >= s.vault.notes.len() { return }
+                        push_undo(mut s, ni)
+                        let lines = split_lines_exact(s.vault.notes[ni].body)
+                        let yank_lines = split_lines_exact(s.vim_yank)
+                        let insert_at = if above {
+                            if s.editor_line <= lines.len() { s.editor_line } else { lines.len() }
+                        } else {
+                            if s.editor_line + 1 <= lines.len() { s.editor_line + 1 } else { lines.len() }
+                        }
+                        let out: Vec<str> = []
+                        for i in 0..lines.len() {
+                            if above && i == insert_at {
+                                for _ in 0..cnt {
+                                    for yi in 0..yank_lines.len() {
+                                        if yank_lines.get_cloned(yi) is .Some(yl) { out.push(move yl) }
+                                    }
+                                }
+                            }
+                            if lines.get_cloned(i) is .Some(l) { out.push(move l) }
+                            if !above && i + 1 == insert_at {
+                                for _ in 0..cnt {
+                                    for yi in 0..yank_lines.len() {
+                                        if yank_lines.get_cloned(yi) is .Some(yl) { out.push(move yl) }
+                                    }
+                                }
+                            }
+                        }
+                        if lines.len() == 0 || (above && insert_at == lines.len()) {
+                            for _ in 0..cnt {
+                                for yi in 0..yank_lines.len() {
+                                    if yank_lines.get_cloned(yi) is .Some(yl) { out.push(move yl) }
+                                }
+                            }
+                        }
+                        s.vault.notes[ni].body = std.text.join(out, "\n")
+                        let _ = s.dirty_notes.insert(ni)
+                        s.editor_line = insert_at
+                        sync_cur_field(mut s)
+                        s.status = "pasted ${yank_lines.len() * cnt} line(s)"
+                    }
+                    Msg.UndoNote => {
+                        s.vim_pending = ""
+                        let ni = active_note_idx(s)
+                        if ni >= s.vault.notes.len() || s.undo_note != ni || s.undo_stack.len() == 0 {
+                            s.status = "nothing to undo"
+                            return
+                        }
+                        let last_i = s.undo_stack.len() - 1
+                        let popped = s.undo_stack.get_cloned(last_i)
+                        let _ = try s.undo_stack.pop()
+                        if popped is .Some(prev) {
+                            s.vault.notes[ni].body = move prev
+                            let cnt = note_line_count(s, ni)
+                            if cnt > 0 && s.editor_line >= cnt { s.editor_line = cnt - 1 }
+                            let _ = s.dirty_notes.insert(ni)
+                            s.status = "undone"
+                        }
+                    }
+                    Msg.EnterCmdMode => {
+                        s.vim_pending = ""
+                        s.vim_insert = false
+                        s.cmd_mode = true
+                        s.cmd_buf = ""
+                        cmds.focus(cmd_field_id())
+                    }
+                    Msg.SetCmdBuf { text } => {
+                        s.cmd_buf = move text
+                    }
+                    Msg.NewBlankNote { pane } => {
+                        create_blank_note(mut s, pane)
+                    }
+                    Msg.SelectTab { pane, tab_idx } => {
+                        if pane == 2 && s.split_pane {
+                            s.active_pane = 2
+                            s.focus = .Pane2
+                            if tab_idx < s.pane2.tabs.len() { s.pane2.active_tab = tab_idx }
+                        } else {
+                            s.active_pane = 1
+                            s.focus = .Pane1
+                            if tab_idx < s.pane1.tabs.len() { s.pane1.active_tab = tab_idx }
+                        }
+                    }
+                    Msg.CloseTab { pane, tab_idx } => {
+                        let use_p2 = (pane == 2 || (pane == 0 && s.active_pane == 2)) && s.split_pane
+                        if use_p2 {
+                            let ti = if tab_idx == 999 { s.pane2.active_tab } else { tab_idx }
+                            close_tab_in_pane(mut s.pane2, ti)
+                        } else {
+                            let ti = if tab_idx == 999 { s.pane1.active_tab } else { tab_idx }
+                            close_tab_in_pane(mut s.pane1, ti)
+                        }
+                    }
+                    Msg.CycleTab { delta } => {
+                        if s.active_pane == 2 && s.split_pane {
+                            let n = s.pane2.tabs.len().to_i64()
+                            if n > 1 { s.pane2.active_tab = (((s.pane2.active_tab.to_i64() + delta) % n + n) % n).to_u64() }
+                        } else {
+                            let n = s.pane1.tabs.len().to_i64()
+                            if n > 1 { s.pane1.active_tab = (((s.pane1.active_tab.to_i64() + delta) % n + n) % n).to_u64() }
+                        }
+                    }
+                    Msg.ToggleSplitPane => {
+                        s.split_pane = !s.split_pane
+                        if s.split_pane {
+                            s.active_pane = 2
+                            s.focus = .Pane2
+                        } else {
+                            s.active_pane = 1
+                            if s.focus == .Pane2 { s.focus = .Pane1 }
+                        }
+                    }
+                    Msg.ToggleFolder { folder } => {
+                        if s.expanded.contains(folder) {
+                            let _ = s.expanded.remove(folder)
+                        } else {
+                            let _ = s.expanded.insert(move folder)
+                        }
+                    }
+                    Msg.ToggleHelp => {
+                        s.show_help = !s.show_help
+                    }
+                    Msg.NavBack => {
+                        if s.hist_pos > 0 {
+                            s.hist_pos -= 1
+                            let idx = s.history[s.hist_pos]
+                            if s.active_pane == 2 && s.split_pane { open_note_in_pane(mut s.pane2, idx, false) }
+                            else { open_note_in_pane(mut s.pane1, idx, false) }
+                        }
+                    }
+                    Msg.NavForward => {
+                        if s.hist_pos + 1 < s.history.len() {
+                            s.hist_pos += 1
+                            let idx = s.history[s.hist_pos]
+                            if s.active_pane == 2 && s.split_pane { open_note_in_pane(mut s.pane2, idx, false) }
+                            else { open_note_in_pane(mut s.pane1, idx, false) }
+                        }
+                    }
+                    Msg.StepCurrentPane { delta } => {
+                        let cnt = if s.vim_count == 0 { 1u64 } else { s.vim_count }
+                        s.vim_count = 0
+                        let pend = s.vim_pending.clone()
+                        s.vim_pending = ""
+                        let step = delta * cnt.to_i64()
+                        if s.focus == .Pane1 || s.focus == .Pane2 {
+                            let ni = active_note_idx(s)
+                            let lines = split_lines_exact(s.vault.notes[ni].body)
+                            let total = lines.len()
+                            if total == 0 { return }
+                            let cur = if s.editor_line < total { s.editor_line } else { total - 1 }
+                            let next = cur.to_i64() + step
+                            let clamped = if next < 0 { 0u64 } else if next.to_u64() >= total { total - 1 } else { next.to_u64() }
+                            // Handle dj / dk / yj / yk / cj / ck (and d2j / 2dk, etc.)!
+                            if !s.vim_insert && (pend == "d" || pend == "y" || pend == "c") {
+                                apply_line_range_op(mut s, pend, cur, clamped, mut cmds)
+                                return
+                            }
+                            s.editor_line = clamped
+                            sync_cur_field(mut s)
+                            if s.vim_insert {
+                                let pid = active_pane_id(s)
+                                let vm = active_view_mode(s)
+                                if vm == .Preview { s.inline_edit_line = .Some(clamped) }
+                                cmds.focus(editor_field_id(pid, vm, ni, clamped))
+                            }
+                            return
+                        }
+                        if s.focus == .Inspector {
+                            let cnt_i = inspector_item_count(s)
+                            if cnt_i == 0 { return }
+                            let next = s.insp_sel.to_i64() + step
+                            s.insp_sel = if next < 0 { 0 } else if next.to_u64() >= cnt_i { cnt_i - 1 } else { next.to_u64() }
+                            return
+                        }
+                        let rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
+                        if rows.len() == 0 { return }
+                        let next = s.sidebar_row.to_i64() + step
+                        let clamped = if next < 0 { 0u64 } else if next.to_u64() >= rows.len() { rows.len() - 1 } else { next.to_u64() }
+                        s.sidebar_row = clamped
+                        sync_tree_scroll(mut s, rows.len())
+                        let .Some(row) = rows.get_view(clamped) else { return }
+                        if !row.is_folder { push_history(mut s, row.note_idx) }
+                        s.status = ""
+                    }
+                    Msg.JumpEdge { bottom } => {
+                        let explicit_ln = s.vim_count
+                        s.vim_count = 0
+                        let pend = s.vim_pending.clone()
+                        s.vim_pending = ""
+                        if s.focus == .Pane1 || s.focus == .Pane2 {
+                            let ni = active_note_idx(s)
+                            let lines = split_lines_exact(s.vault.notes[ni].body)
+                            let total = lines.len()
+                            if total == 0 { return }
+                            let target = if explicit_ln > 0 {
+                                if explicit_ln - 1 < total { explicit_ln - 1 } else { total - 1 }
+                            } else if bottom {
+                                total - 1
+                            } else {
+                                0
+                            }
+                            if pend == "d" || pend == "y" || pend == "c" {
+                                apply_line_range_op(mut s, pend, s.editor_line, target, mut cmds)
+                                return
+                            }
+                            s.editor_line = target
+                            sync_cur_field(mut s)
+                            return
+                        }
+                        let rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
+                        if rows.len() == 0 { return }
+                        s.sidebar_row = if bottom { rows.len() - 1 } else { 0 }
+                        sync_tree_scroll(mut s, rows.len())
+                        let .Some(row) = rows.get_view(s.sidebar_row) else { return }
+                        if !row.is_folder { push_history(mut s, row.note_idx) }
+                    }
+                    Msg.ActivateCurrent => {
+                        if s.cmd_mode {
+                            let raw_cmd = s.cmd_buf.trim().clone()
+                            s.cmd_mode = false
+                            s.cmd_buf = ""
+                            cmds.focus(ui.Id.none())
+                            handle_ex_command(mut s, raw_cmd, mut cmds)
+                            return
+                        }
+                        if s.focus == .Pane1 || s.focus == .Pane2 {
+                            let ni = active_note_idx(s)
+                            if ni >= s.vault.notes.len() { return }
+                            let pid = active_pane_id(s)
+                            let vm = active_view_mode(s)
+                            if s.vim_insert {
+                                // Enter while typing splits the current line at editor_col and moves to the new line below!
+                                push_undo(mut s, ni)
+                                let lines = split_lines_exact(s.vault.notes[ni].body)
+                                let cur_li = if s.editor_line < lines.len() { s.editor_line } else if lines.len() > 0 { lines.len() - 1 } else { 0 }
+                                let out: Vec<str> = []
+                                for i in 0..lines.len() {
+                                    let .Some(l) = lines.get_cloned(i) else { continue }
+                                    if i == cur_li {
+                                        let split_at = if s.editor_col <= l.len() { s.editor_col } else { l.len() }
+                                        let left: str = "${l[0..split_at]}"
+                                        let right: str = "${l[split_at..l.len()]}"
+                                        out.push(move left)
+                                        out.push(move right)
+                                    } else {
+                                        out.push(move l)
+                                    }
+                                }
+                                if lines.len() == 0 {
+                                    out.push("")
+                                    out.push("")
+                                }
+                                s.vault.notes[ni].body = std.text.join(out, "\n")
+                                let _ = s.dirty_notes.insert(ni)
+                                s.editor_line = cur_li + 1
+                                s.editor_col = 0
+                                s.vim_insert = true
+                                sync_cur_field(mut s)
+                                if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
+                                cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                            } else {
+                                let cnt = note_line_count(s, ni)
+                                if cnt > 0 && s.editor_line >= cnt { s.editor_line = cnt - 1 }
+                                s.vim_insert = true
+                                sync_cur_field(mut s)
+                                if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
+                                cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                            }
+                            return
+                        }
+                        if s.focus == .Sidebar {
+                            s.vim_insert = false
+                            cmds.focus(ui.Id.none())
+                            let rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
+                            if s.sidebar_row < rows.len() {
+                                let .Some(row) = rows.get_view(s.sidebar_row) else { return }
+                                if row.is_folder {
+                                    if s.expanded.contains(row.folder) {
+                                        let _ = s.expanded.remove(row.folder)
+                                    } else {
+                                        let _ = s.expanded.insert(row.folder.clone())
+                                    }
+                                    return
+                                }
+                            }
+                            s.focus = if s.active_pane == 2 && s.split_pane { .Pane2 } else { .Pane1 }
+                        } else if s.focus == .Inspector {
+                            let cur = active_note_idx(s)
+                            if cur >= s.vault.notes.len() { return }
+                            let .Some(note) = s.vault.notes.get_view(cur) else { return }
+                            let bl_count = note.backlinks.len()
+                            if s.insp_sel < bl_count {
+                                let target_idx = note.backlinks[s.insp_sel]
+                                push_history(mut s, target_idx)
+                                s.focus = .Pane1
+                            } else {
+                                let li = s.insp_sel - bl_count
+                                if li < note.links.len() {
+                                    let target = note.links.get_cloned(li) ?? ""
+                                    if find_note_by_title(s.vault.notes.view_of(), target) is .Some(idx) {
+                                        push_history(mut s, idx)
+                                        s.focus = .Pane1
+                                        s.status = "jumped to [[$target]]"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Msg.FocusPaneLeft => {
+                        s.vim_insert = false
+                        s.inline_edit_line = .None
+                        cmds.focus(ui.Id.none())
+                        s.focus = step_pane_focus(s, -1)
+                        if s.focus == .Pane1 { s.active_pane = 1; sync_cur_field(mut s) }
+                        else if s.focus == .Pane2 { s.active_pane = 2; sync_cur_field(mut s) }
+                    }
+                    Msg.FocusPaneRight => {
+                        s.vim_insert = false
+                        s.inline_edit_line = .None
+                        cmds.focus(ui.Id.none())
+                        s.focus = step_pane_focus(s, 1)
+                        if s.focus == .Pane1 { s.active_pane = 1; sync_cur_field(mut s) }
+                        else if s.focus == .Pane2 { s.active_pane = 2; sync_cur_field(mut s) }
+                    }
+                    Msg.SetFocusPane { pane } => {
+                        s.vim_insert = false
+                        s.focus = pane
+                        if pane == .Pane1 { s.active_pane = 1 }
+                        else if pane == .Pane2 { s.active_pane = 2 }
+                    }
+                    Msg.EditActiveField { note_idx, line_idx, change } => {
+                        if note_idx >= s.vault.notes.len() { return }
+                        s.editor_line = line_idx
+                        let lines = split_lines_exact(s.vault.notes[note_idx].body)
+                        if line_idx >= lines.len() { return }
+                        let old_ln = lines.get_cloned(line_idx) ?? ""
+                        if s.cur_field.value != old_ln {
+                            s.cur_field.set(old_ln.clone())
+                        }
+                        let _ = s.cur_field.apply_change(change)
+                        let new_ln = s.cur_field.value.clone()
+                        s.editor_col = s.cur_field.selection.caret
+                        if new_ln == old_ln {
+                            return
+                        }
+                        let escaped = false
+                        let final_text = new_ln.clone()
+                        if s.vim_mode && !s.keys.escape_seq.is_empty() {
+                            if match_escape_seq(old_ln, new_ln, s.keys.escape_seq) is .Some(cleaned) {
+                                final_text = move cleaned
+                                escaped = true
+                            }
+                        }
+                        let out: Vec<str> = []
+                        for i in 0..lines.len() {
+                            if i == line_idx {
+                                out.push(final_text.clone())
+                            } else {
+                                let .Some(l) = lines.get_cloned(i) else { continue }
+                                out.push(move l)
+                            }
+                        }
+                        s.vault.notes[note_idx].body = std.text.join(out, "\n")
+                        let _ = s.dirty_notes.insert(note_idx)
+                        if escaped {
+                            s.vim_insert = false
+                            s.inline_edit_line = .None
+                            if s.editor_col >= 2 { s.editor_col -= 2 } else { s.editor_col = 0 }
+                            s.cur_field.set(final_text)
+                            s.cur_field.select(s.editor_col, s.editor_col)
+                            cmds.focus(ui.Id.none())
+                            s.status = "NORMAL (${s.keys.escape_seq})"
+                        } else {
+                            s.vim_insert = true
+                        }
+                    }
+                    Msg.EditLine { note_idx, line_idx, text } => {
+                        if note_idx >= s.vault.notes.len() { return }
+                        s.editor_line = line_idx
+                        let lines = split_lines_exact(s.vault.notes[note_idx].body)
+                        if line_idx >= lines.len() { return }
+                        let old_ln = lines.get_cloned(line_idx) ?? ""
+                        let escaped = false
+                        let final_text = text.clone()
+                        if s.vim_mode && !s.keys.escape_seq.is_empty() {
+                            if match_escape_seq(old_ln, text, s.keys.escape_seq) is .Some(cleaned) {
+                                final_text = move cleaned
+                                escaped = true
+                            }
+                        }
+                        let out: Vec<str> = []
+                        for i in 0..lines.len() {
+                            if i == line_idx {
+                                out.push(final_text.clone())
+                            } else {
+                                let .Some(l) = lines.get_cloned(i) else { continue }
+                                out.push(move l)
+                            }
+                        }
+                        s.vault.notes[note_idx].body = std.text.join(out, "\n")
+                        let _ = s.dirty_notes.insert(note_idx)
+                        if escaped {
+                            s.vim_insert = false
+                            s.inline_edit_line = .None
+                            cmds.focus(ui.Id.none())
+                            s.status = "NORMAL (${s.keys.escape_seq})"
+                        } else {
+                            s.vim_insert = true
+                        }
+                    }
+                    Msg.AppendLine { note_idx } => {
+                        if note_idx >= s.vault.notes.len() { return }
+                        let cur_b = s.vault.notes[note_idx].body.clone()
+                        s.vault.notes[note_idx].body = "$cur_b\n"
+                        let _ = s.dirty_notes.insert(note_idx)
+                    }
+                    Msg.SaveNote => {
+                        let _ = save_active_note(mut s)
+                    }
+                    Msg.ToggleZoom => {
+                        s.zoomed = !s.zoomed
+                        if s.zoomed { s.focus = .Pane1; s.active_pane = 1 }
+                    }
+                    Msg.SetQuery { text } => {
+                        s.query = move text
+                        let f = filter_notes(s.vault.notes.view_of(), s.query, s.folder)
+                        s.sidebar_row = 0
+                        s.sidebar_scroll = 0
+                        if f.len() > 0 { push_history(mut s, f[0]) }
+                    }
+                    Msg.EscapeAction => {
+                        cmds.focus(ui.Id.none())
+                        s.vim_count = 0
+                        s.vim_pending = ""
+                        if s.cmd_mode {
+                            s.cmd_mode = false
+                            s.cmd_buf = ""
+                        } else if s.vim_insert || s.inline_edit_line.is_some() {
+                            s.vim_insert = false
+                            s.inline_edit_line = .None
+                            if s.editor_col > 0 { s.editor_col -= 1 }
+                            sync_cur_field(mut s)
+                        } else if s.show_help {
+                            s.show_help = false
+                        } else if !s.query.is_empty() {
+                            s.query = ""
+                            s.sidebar_row = 0
+                            s.sidebar_scroll = 0
+                            s.status = "filter cleared"
+                        }
+                    }
+                    Msg.FocusSearch => {
+                        s.zoomed = false
+                        s.show_sidebar = true
+                        s.focus = .Sidebar
+                        s.vim_insert = true
+                        cmds.focus(search_field_id())
+                    }
+                    Msg.SetFolder { folder } => {
+                        s.folder = move folder
+                        s.sidebar_row = 0
+                        s.sidebar_scroll = 0
+                        let f = filter_notes(s.vault.notes.view_of(), s.query, s.folder)
+                        if f.len() > 0 { push_history(mut s, f[0]) }
+                    }
+                    Msg.CycleFolder { delta } => {
+                        let folders = para_folders()
+                        let cur: i64 = 0
+                        for i in 0..folders.len() {
+                            let .Some(fl) = folders.get_view(i) else { continue }
+                            if fl == s.folder { cur = i.to_i64(); break }
+                        }
+                        let n = folders.len().to_i64()
+                        let next = ((cur + delta) % n + n) % n
+                        s.folder = folders.get_cloned(next.to_u64()) ?? ""
+                        s.sidebar_row = 0
+                        s.sidebar_scroll = 0
+                        let f = filter_notes(s.vault.notes.view_of(), s.query, s.folder)
+                        if f.len() > 0 { push_history(mut s, f[0]) }
+                    }
+                    Msg.JumpTitle { title } => {
+                        if find_note_by_title(s.vault.notes.view_of(), title) is .Some(idx) {
+                            if s.active_pane == 2 && s.split_pane { open_note_in_pane(mut s.pane2, idx, true) }
+                            else { open_note_in_pane(mut s.pane1, idx, true) }
+                            s.inline_edit_line = .None
+                            s.status = "opened [[$title]]"
+                        } else {
+                            s.status = "not found: [[$title]]"
+                        }
+                    }
+                    Msg.ToggleVim => {
+                        s.vim_mode = !s.vim_mode
+                        s.status = if s.vim_mode { "vim mode enabled" } else { "vim mode disabled" }
+                    }
+                    Msg.ToggleTheme => {
+                        s.theme = next_theme_name(s.theme)
+                        s.status = "colorscheme: ${theme_display_name(s.theme)}"
+                    }
+                    Msg.SetViewMode { mode } => {
+                        if s.active_pane == 2 && s.split_pane { s.pane2.view_mode = mode }
+                        else { s.pane1.view_mode = mode }
+                    }
+                    Msg.CycleViewMode => {
+                        if s.active_pane == 2 && s.split_pane {
+                            s.pane2.view_mode = match s.pane2.view_mode {
+                                .Preview => .Split
+                                .Split => .Edit
+                                .Edit => .Preview
+                            }
+                        } else {
+                            s.pane1.view_mode = match s.pane1.view_mode {
+                                .Preview => .Split
+                                .Split => .Edit
+                                .Edit => .Preview
+                            }
+                        }
+                    }
+                    Msg.ToggleSidebar => {
+                        s.zoomed = false
+                        s.show_sidebar = !s.show_sidebar
+                        if !s.show_sidebar && s.focus == .Sidebar { s.focus = .Pane1 }
+                    }
+                    Msg.ToggleInspector => {
+                        s.zoomed = false
+                        s.show_inspector = !s.show_inspector
+                        if !s.show_inspector && s.focus == .Inspector { s.focus = .Pane1 }
+                    }
+                    Msg.OpenExternal => {
+                        let ni = active_note_idx(s)
+                        if ni < s.vault.notes.len() {
+                            let .Some(note) = s.vault.notes.get_view(ni) else { return }
+                            open_path_external(note.abs_path)
+                            s.status = "opened ${note.rel_path}"
+                        }
+                    }
+                    Msg.OpenKeyConfig => {
+                        open_path_external(s.keys.path)
+                        s.status = "opened ${s.keys.path}"
+                    }
+                    Msg.Reload => {
+                        let rt0 = std.perf.now_ns()
+                        s.vault = load_vault(s.vault.root)
+                        s.keys = load_key_config(s.home)
+                        s.theme = s.keys.theme.clone()
+                        let ms = (std.perf.now_ns() - rt0) / 1000000
+                        s.status = "reloaded ${s.vault.notes.len()} notes + config in ${ms}ms"
+                    }
+                    Msg.Quit => {
+                        cmds.quit()
+                    }
+                }
+            })
+        }
+    }
+}

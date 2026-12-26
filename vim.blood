@@ -1,0 +1,218 @@
+namespace folio
+
+/// Canonical line-range Vim operator (`d`, `y`, `c`) for inclusive range `[lo..=hi]`.
+/// Replaces 4 duplicated operator blocks (`dd`/`yy`/`cc`, `dj`/`dk`, `dG`/`yG`/`cG`).
+pub fn apply_line_range_op(
+    mut s: App,
+    op: str,
+    lo: u64,
+    hi: u64,
+    mut cmds: ui.Cmds<Msg>,
+) {
+    let ni = active_note_idx(s)
+    if ni >= s.vault.notes.len() { return }
+    let lines = split_lines_exact(s.vault.notes[ni].body)
+    let total = lines.len()
+    if total == 0 { return }
+    let a = if lo < total { lo } else { total - 1 }
+    let b = if hi < total { hi } else { total - 1 }
+    let start = if a <= b { a } else { b }
+    let end = if a >= b { a } else { b }
+
+    let yanked: Vec<str> = []
+    if op == "y" {
+        for i in start..(end + 1) {
+            if lines.get_cloned(i) is .Some(l) { yanked.push(move l) }
+        }
+        s.vim_yank = std.text.join(yanked, "\n")
+        s.editor_line = start
+        sync_cur_field(mut s)
+        s.status = "${yanked.len()} line(s) yanked"
+        return
+    }
+
+    push_undo(mut s, ni)
+    let out: Vec<str> = []
+    for i in 0..total {
+        let .Some(l) = lines.get_cloned(i) else { continue }
+        if i >= start && i <= end {
+            yanked.push(move l)
+            if op == "c" && i == start { out.push("") }
+        } else {
+            out.push(move l)
+        }
+    }
+    if out.len() == 0 { out.push("") }
+    s.vim_yank = std.text.join(yanked, "\n")
+    s.vault.notes[ni].body = std.text.join(out, "\n")
+    let _ = s.dirty_notes.insert(ni)
+    s.editor_line = if start < out.len() { start } else { out.len() - 1 }
+
+    if op == "c" {
+        s.editor_col = 0
+        s.vim_insert = true
+        sync_cur_field(mut s)
+        let pid = active_pane_id(s)
+        let vm = active_view_mode(s)
+        if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
+        cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+        s.status = "change ${yanked.len()} line(s)"
+    } else {
+        sync_cur_field(mut s)
+        s.status = "${yanked.len()} line(s) deleted"
+    }
+}
+
+pub fn save_active_note(mut s: App) -> bool needs { std.sys.Fs } {
+    let ni = active_note_idx(s)
+    if ni >= s.vault.notes.len() { return false }
+    let abs = s.vault.notes[ni].abs_path.clone()
+    let body = s.vault.notes[ni].body.clone()
+    let ok = try {
+        std.sys.write_text(abs, body)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if ok {
+        let _ = s.dirty_notes.remove(ni)
+        s.status = "\"${s.vault.notes[ni].rel_path}\" written"
+    } else {
+        s.status = "E212: save failed"
+    }
+    ok
+}
+
+pub fn create_blank_note(mut s: App, pane: u8) {
+    let num: u64 = 1
+    while find_note_by_title(s.vault.notes.view_of(), "Untitled $num").is_some() {
+        num += 1
+    }
+    let title = "Untitled $num"
+    let rel = "00 Quick Notes/$title.md"
+    let abs = "${s.vault.root}/$rel"
+    let new_idx = s.vault.notes.len()
+    s.vault.notes.push(Note {
+        rel_path: move rel,
+        abs_path: move abs,
+        title: title.clone(),
+        folder: "00 Quick Notes",
+        body: "# $title\n\n",
+        links: [],
+        tags: [],
+        backlinks: [],
+    })
+    let _ = s.dirty_notes.insert(new_idx)
+    let use_p2 = (pane == 2 || (pane == 0 && s.active_pane == 2)) && s.split_pane
+    if use_p2 {
+        s.pane2.tabs.push(new_idx)
+        s.pane2.active_tab = s.pane2.tabs.len() - 1
+        s.pane2.view_mode = .Split
+        s.active_pane = 2
+        s.focus = .Pane2
+    } else {
+        s.pane1.tabs.push(new_idx)
+        s.pane1.active_tab = s.pane1.tabs.len() - 1
+        s.pane1.view_mode = .Split
+        s.active_pane = 1
+        s.focus = .Pane1
+    }
+    s.inline_edit_line = .None
+    s.editor_line = 0
+    s.editor_col = 0
+    s.vim_insert = false
+    s.show_help = false
+    sync_cur_field(mut s)
+    s.status = "created $title (⌘S or :w to save)"
+}
+
+pub fn open_path_external(path: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("open")
+    cmd.args.push(path.clone())
+    let _: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run(cmd)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.sys.Nonzero { .. } => .None
+    }
+}
+
+pub fn handle_ex_command(
+    mut s: App,
+    raw_cmd: str,
+    mut cmds: ui.Cmds<Msg>,
+) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if raw_cmd == "w" {
+        let _ = save_active_note(mut s)
+    } else if raw_cmd == "q!" {
+        cmds.quit()
+    } else if raw_cmd == "q" {
+        let p_tabs = if s.active_pane == 2 && s.split_pane { s.pane2.tabs.len() } else { s.pane1.tabs.len() }
+        if p_tabs > 1 {
+            if s.active_pane == 2 && s.split_pane { close_tab_in_pane(mut s.pane2, s.pane2.active_tab) }
+            else { close_tab_in_pane(mut s.pane1, s.pane1.active_tab) }
+        } else {
+            cmds.quit()
+        }
+    } else if raw_cmd == "wq" || raw_cmd == "x" {
+        let _ = save_active_note(mut s)
+        let p_tabs = if s.active_pane == 2 && s.split_pane { s.pane2.tabs.len() } else { s.pane1.tabs.len() }
+        if p_tabs > 1 {
+            if s.active_pane == 2 && s.split_pane { close_tab_in_pane(mut s.pane2, s.pane2.active_tab) }
+            else { close_tab_in_pane(mut s.pane1, s.pane1.active_tab) }
+            s.status = "written & closed tab"
+        } else {
+            cmds.quit()
+        }
+    } else if raw_cmd == "e" || raw_cmd == "reload" {
+        s.vault = load_vault(s.vault.root)
+        s.keys = load_key_config(s.home)
+        s.theme = s.keys.theme.clone()
+        s.status = "reloaded vault & config"
+    } else if raw_cmd == "vsp" || raw_cmd == "vs" {
+        s.split_pane = !s.split_pane
+        if s.split_pane { s.active_pane = 2; s.focus = .Pane2 }
+        else { s.active_pane = 1; if s.focus == .Pane2 { s.focus = .Pane1 } }
+    } else if raw_cmd == "sp" || raw_cmd == "split" {
+        if s.active_pane == 2 && s.split_pane { s.pane2.view_mode = .Split } else { s.pane1.view_mode = .Split }
+    } else if raw_cmd == "edit" {
+        if s.active_pane == 2 && s.split_pane { s.pane2.view_mode = .Edit } else { s.pane1.view_mode = .Edit }
+    } else if raw_cmd == "prev" || raw_cmd == "preview" {
+        if s.active_pane == 2 && s.split_pane { s.pane2.view_mode = .Preview } else { s.pane1.view_mode = .Preview }
+    } else if raw_cmd == "theme" || raw_cmd == "cs" || raw_cmd == "colorscheme" {
+        s.theme = next_theme_name(s.theme)
+        s.status = "colorscheme: ${theme_display_name(s.theme)}"
+    } else if raw_cmd.starts_with("cs ") || raw_cmd.starts_with("colorscheme ") || raw_cmd.starts_with("theme ") {
+        let arg = if raw_cmd.starts_with("colorscheme ") {
+            "${raw_cmd[12..raw_cmd.len()]}"
+        } else if raw_cmd.starts_with("theme ") {
+            "${raw_cmd[6..raw_cmd.len()]}"
+        } else {
+            "${raw_cmd[3..raw_cmd.len()]}"
+        }
+        if is_valid_theme(arg) {
+            s.theme = normalize_theme(arg)
+            s.status = "colorscheme: ${theme_display_name(s.theme)}"
+        } else {
+            s.status = "unknown theme (mocha, tokyonight, gruvbox, nord, rosepine, latte)"
+        }
+    } else if raw_cmd == "help" || raw_cmd == "h" {
+        s.show_help = true
+    } else if raw_cmd == "keys" {
+        open_path_external(s.keys.path)
+        s.status = "opened ${s.keys.path}"
+    } else if raw_cmd == "new" || raw_cmd == "enew" || raw_cmd == "tabe" {
+        create_blank_note(mut s, 0)
+    } else if parse_line_num(raw_cmd) is .Some(n) {
+        let cnt = note_line_count(s, active_note_idx(s))
+        if cnt > 0 {
+            let target = if n == 0 { 0u64 } else if n - 1 >= cnt { cnt - 1 } else { n - 1 }
+            s.editor_line = target
+            s.focus = if s.active_pane == 2 && s.split_pane { .Pane2 } else { .Pane1 }
+            sync_cur_field(mut s)
+            s.status = "line ${target + 1}"
+        }
+    } else if !raw_cmd.is_empty() {
+        s.status = "E492: Not an editor command: $raw_cmd"
+    }
+}
