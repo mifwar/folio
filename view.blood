@@ -1,19 +1,38 @@
 namespace folio
 
+priv fn sf_symbol_name(name: str) -> str {
+    if name == "sidebar-simple" { return "sidebar.left" }
+    if name == "caret-left" { return "chevron.left" }
+    if name == "caret-right" { return "chevron.right" }
+    if name == "book-open-text" { return "book.closed" }
+    if name == "eye" { return "eye" }
+    if name == "columns" { return "rectangle.split.2x1" }
+    if name == "code" { return "chevron.left.forwardslash.chevron.right" }
+    if name == "split-horizontal" { return "square.split.2x1" }
+    if name == "arrows-out-simple" { return "arrow.up.left.and.arrow.down.right" }
+    if name == "palette" { return "paintpalette" }
+    if name == "keyboard" { return "keyboard" }
+    if name == "graph" { return "sidebar.right" }
+    if name == "folder" { return "folder" }
+    if name == "folder-open" { return "folder.fill" }
+    if name == "file-text" { return "doc.text" }
+    if name == "magnifying-glass" { return "magnifyingglass" }
+    if name == "arrow-bend-up-left" { return "arrow.turn.up.left" }
+    if name == "link" { return "link" }
+    if name == "tag" { return "tag" }
+    if name == "plus" { return "plus" }
+    "doc.text"
+}
+
 priv fn ph_icon(
     mut v: ui.View<Msg>,
-    home: str,
+    _home: str,
     key: str,
     name: str,
     pt: f32,
     color: ui.Color,
 ) {
-    let path = "$home/.config/folio/icons/$name.svg"
-    v.icon(key, path, ui.Size { w: pt, h: pt }, ui.IconSpec {
-        kind: .File,
-        pt_size: pt,
-        tint: .Color { color: color },
-    })
+    v.system_symbol(key, sf_symbol_name(name), pt + 2.0, pt, 1, .Color { color: color })
 }
 
 priv fn ph_icon_btn(
