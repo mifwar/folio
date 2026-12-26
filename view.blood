@@ -606,6 +606,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
         pad: ui.Insets.xy(9.0, 5.0),
         font: ui.Font.sized(13.0, 0),
         animate: true,
+        fade_enter: true,
     })
     let st_item_sel = v.style(ui.Style {
         bg: .Some(p.surface0),
@@ -614,6 +615,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
         pad: ui.Insets.xy(9.0, 5.0),
         font: ui.Font.sized(13.0, 1),
         animate: true,
+        fade_enter: true,
     })
     let st_chip = v.style(ui.Style {
         bg: .Some(p.crust),
@@ -710,6 +712,16 @@ fn draw(s: App, mut v: ui.View<Msg>) {
     })
     let st_chip_txt = v.style(ui.Style { color: .Some(p.subtext), font: ui.Font.sized(11.5, 0) })
     let st_chip_txt_sel = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(11.5, 1) })
+    let st_seg_btn = v.style(ui.Style {
+        radius: 5.5,
+        animate: true,
+    })
+    let st_glide_pill = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        border: .Some(p.surface1),
+        border_w: 1.0,
+        radius: 5.5,
+    })
     let st_seg_wrap = v.style(ui.Style {
         bg: .Some(p.mantle),
         border: .Some(p.surface0),
@@ -749,13 +761,45 @@ fn draw(s: App, mut v: ui.View<Msg>) {
             }
 
             v.row("tb_mid", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                v.row("vm_seg", ui.Box { w: .Hug, gap: 2.0, align: .Center, style: st_seg_wrap }) { mut v =>
-                    let p_sel = cur_vm == .Preview
-                    let s_sel = cur_vm == .Split
-                    let e_sel = cur_vm == .Edit
-                    ph_chip_btn(mut v, s.home, "vm_prev", "eye", "Preview", 13.0, if p_sel { p.lavender } else { p.overlay }, if p_sel { st_chip_sel } else { st_chip }, if p_sel { st_chip_txt_sel } else { st_chip_txt }, Msg.SetViewMode { mode: .Preview })
-                    ph_chip_btn(mut v, s.home, "vm_split", "columns", "Split", 13.0, if s_sel { p.lavender } else { p.overlay }, if s_sel { st_chip_sel } else { st_chip }, if s_sel { st_chip_txt_sel } else { st_chip_txt }, Msg.SetViewMode { mode: .Split })
-                    ph_chip_btn(mut v, s.home, "vm_edit", "code", "Edit", 13.0, if e_sel { p.lavender } else { p.overlay }, if e_sel { st_chip_sel } else { st_chip }, if e_sel { st_chip_txt_sel } else { st_chip_txt }, Msg.SetViewMode { mode: .Edit })
+                let seg_w = 78.0
+                let target_x = match cur_vm {
+                    .Preview => 0.0
+                    .Split => seg_w
+                    .Edit => seg_w * 2.0
+                }
+                let sp_curve = ui.motion.Spring { duration: 0.24, bounce: 0.0 }
+                let glide_tok = ui.motion.Token { enter: sp_curve, exit: sp_curve }
+                let pill_x = v.spring("vm_glide", target_x, glide_tok)
+                let p_sel = cur_vm == .Preview
+                let s_sel = cur_vm == .Split
+                let e_sel = cur_vm == .Edit
+
+                v.stack("vm_seg", ui.Box { w: .Fixed { pt: seg_w * 3.0 + 6.0 }, h: .Fixed { pt: 30.0 }, style: st_seg_wrap }) { mut v =>
+                    // Layer 1: spring-gliding active pill
+                    v.row("vm_bg_row", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                        if pill_x > 0.5 {
+                            v.spacer("vm_off", .Fixed { pt: pill_x }, .Fixed { pt: 24.0 })
+                        }
+                        v.rect("vm_pill", ui.Box { w: .Fixed { pt: seg_w }, h: .Fixed { pt: 24.0 }, style: st_glide_pill })
+                    }
+                    // Layer 2: foreground interactive segments
+                    v.row("vm_fg_row", ui.Box { w: .Fill, h: .Fill, gap: 0.0, align: .Center }) { mut v =>
+                        v.row("vm_prev", ui.Box { w: .Fixed { pt: seg_w }, h: .Fixed { pt: 24.0 }, gap: 5.0, justify: .Center, align: .Center, style: st_seg_btn }) { mut v =>
+                            v.on_click(Msg.SetViewMode { mode: .Preview })
+                            ph_icon(mut v, s.home, "vm_prev_ic", "eye", 13.0, if p_sel { p.lavender } else { p.overlay })
+                            v.text("vm_prev_t", "Preview", if p_sel { st_chip_txt_sel } else { st_chip_txt })
+                        }
+                        v.row("vm_split", ui.Box { w: .Fixed { pt: seg_w }, h: .Fixed { pt: 24.0 }, gap: 5.0, justify: .Center, align: .Center, style: st_seg_btn }) { mut v =>
+                            v.on_click(Msg.SetViewMode { mode: .Split })
+                            ph_icon(mut v, s.home, "vm_split_ic", "columns", 13.0, if s_sel { p.lavender } else { p.overlay })
+                            v.text("vm_split_t", "Split", if s_sel { st_chip_txt_sel } else { st_chip_txt })
+                        }
+                        v.row("vm_edit", ui.Box { w: .Fixed { pt: seg_w }, h: .Fixed { pt: 24.0 }, gap: 5.0, justify: .Center, align: .Center, style: st_seg_btn }) { mut v =>
+                            v.on_click(Msg.SetViewMode { mode: .Edit })
+                            ph_icon(mut v, s.home, "vm_edit_ic", "code", 13.0, if e_sel { p.lavender } else { p.overlay })
+                            v.text("vm_edit_t", "Edit", if e_sel { st_chip_txt_sel } else { st_chip_txt })
+                        }
+                    }
                 }
                 ph_chip_btn(mut v, s.home, "btn_sp", "split-horizontal", if s.split_pane { "2 Panes" } else { "Split" }, 13.0, if s.split_pane { p.lavender } else { p.overlay }, if s.split_pane { st_chip_sel } else { st_chip }, if s.split_pane { st_chip_txt_sel } else { st_chip_txt }, Msg.ToggleSplitPane)
             }
@@ -821,6 +865,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                     let searching = !s.query.trim().is_empty()
 
                     v.col("note_list", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                        v.spring_size()
                         let window: u64 = 18
                         let start = if s.sidebar_scroll < tree_rows.len() { s.sidebar_scroll } else { 0 }
                         let end = if start + window < tree_rows.len() { start + window } else { tree_rows.len() }
