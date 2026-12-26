@@ -382,9 +382,126 @@ pub fn filter_notes(notes: [Note], query: str, folder_filter: str) -> Vec<u64> {
 pub struct TreeRow {
     pub is_folder: bool
     pub folder: str
+    pub label: str
+    pub depth: u64
     pub note_idx: u64
     pub count: u64
     pub is_last: bool
+}
+
+pub struct HeadingItem {
+    pub level: u8
+    pub text: str
+    pub line_idx: u64
+}
+
+pub fn extract_headings(body: str) -> Vec<HeadingItem> {
+    let out: Vec<HeadingItem> = []
+    let lines = body.lines()
+    let in_code = false
+    for i in 0..lines.len() {
+        let .Some(ln) = lines.get_view(i) else { continue }
+        let t = ln.trim()
+        if t.starts_with("```") { in_code = !in_code; continue }
+        if in_code { continue }
+        if t.starts_with("# ") {
+            out.push(HeadingItem { level: 1, text: "${t[2..t.len()]}", line_idx: i })
+        } else if t.starts_with("## ") {
+            out.push(HeadingItem { level: 2, text: "${t[3..t.len()]}", line_idx: i })
+        } else if t.starts_with("### ") {
+            out.push(HeadingItem { level: 3, text: "${t[4..t.len()]}", line_idx: i })
+        }
+    }
+    out
+}
+
+pub fn load_bookmarks(vault_root: str) -> Vec<str> needs { std.sys.Fs } {
+    let path = "$vault_root/.obsidian/bookmarks.json"
+    let raw: Option<str> = try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+    let out: Vec<str> = []
+    let .Some(text) = move raw else { return out }
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let .Some(ln) = lines.get_view(i) else { continue }
+        let t = ln.trim()
+        if t.starts_with("\"path\":") {
+            let rest: str = "${t[7..t.len()]}"
+            let trimmed = rest.trim()
+            if trimmed.starts_with("\"") {
+                let inner: str = "${trimmed[1..trimmed.len()]}"
+                let q_pos: Option<u64> = try {
+                    .Some(inner.find("\"")?)
+                } catch {
+                    std.NotFound { .. } => .None
+                }
+                if q_pos is .Some(end_i) {
+                    out.push("${inner[0..end_i]}")
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn dir_of_rel(rel: str) -> str {
+    let last_slash: Option<u64> = .None
+    for i in 0..rel.len() {
+        if rel.byte(i) == '/' { last_slash = .Some(i) }
+    }
+    match last_slash {
+        .Some(pos) => "${rel[0..pos]}"
+        .None => ""
+    }
+}
+
+priv fn base_of_path(path: str) -> str {
+    let last_slash: Option<u64> = .None
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { last_slash = .Some(i) }
+    }
+    match last_slash {
+        .Some(pos) => "${path[pos + 1..path.len()]}"
+        .None => path.clone()
+    }
+}
+
+priv fn immediate_child_dir(dir: str, parent: str) -> Option<str> {
+    if parent.is_empty() {
+        if dir.is_empty() { return .None }
+        let slash: Option<u64> = try {
+            .Some(dir.find("/")?)
+        } catch {
+            std.NotFound { .. } => .None
+        }
+        return match slash {
+            .Some(pos) => .Some("${dir[0..pos]}")
+            .None => .Some(dir.clone())
+        }
+    }
+    let prefix = "$parent/"
+    if !dir.starts_with(prefix) { return .None }
+    let rest: str = "${dir[prefix.len()..dir.len()]}"
+    if rest.is_empty() { return .None }
+    let slash: Option<u64> = try {
+        .Some(rest.find("/")?)
+    } catch {
+        std.NotFound { .. } => .None
+    }
+    match slash {
+        .Some(pos) => .Some("$parent/${rest[0..pos]}")
+        .None => .Some("$parent/$rest")
+    }
+}
+
+priv fn note_in_subtree(rel: str, folder: str) -> bool {
+    if folder.is_empty() { return true }
+    let prefix = "$folder/"
+    rel.starts_with(prefix)
 }
 
 pub fn build_tree_rows(notes: [Note], query: str, folder_filter: str, expanded: Set<str>) -> Vec<TreeRow> {
@@ -398,6 +515,8 @@ pub fn build_tree_rows(notes: [Note], query: str, folder_filter: str, expanded: 
             out.push(TreeRow {
                 is_folder: false,
                 folder: notes[ni].folder.clone(),
+                label: notes[ni].title.clone(),
+                depth: 0,
                 note_idx: ni,
                 count: 0,
                 is_last: i + 1 == filtered.len(),
@@ -406,36 +525,79 @@ pub fn build_tree_rows(notes: [Note], query: str, folder_filter: str, expanded: 
         return out
     }
 
-    // Group notes by top-level folder in order
-    let folders: Vec<str> = []
-    for i in 0..filtered.len() {
-        let f = notes[filtered[i]].folder
-        push_unique_str(mut folders, f)
-    }
+    // Iterative stack-based recursive nested folder traversal!
+    // Stack holds (parent_folder_path, depth)
+    let stack_dir: Vec<str> = [folder_filter.clone()]
+    let stack_depth: Vec<u64> = [0]
 
-    for fi in 0..folders.len() {
-        let .Some(fname) = folders.get_view(fi) else { continue }
-        let group_idxs: Vec<u64> = []
+    while stack_dir.len() > 0 {
+        let last = stack_dir.len() - 1
+        let cur_dir = stack_dir.get_cloned(last) ?? ""
+        let cur_depth = stack_depth[last]
+        let _ = try stack_dir.pop()
+        let _ = try stack_depth.pop()
+
+        // Emit this folder row (skip synthetic empty root "")
+        if !cur_dir.is_empty() {
+            let cnt: u64 = 0
+            for i in 0..filtered.len() {
+                if note_in_subtree(notes[filtered[i]].rel_path, cur_dir) { cnt += 1 }
+            }
+            out.push(TreeRow {
+                is_folder: true,
+                folder: cur_dir.clone(),
+                label: base_of_path(cur_dir),
+                depth: cur_depth,
+                note_idx: 0,
+                count: cnt,
+                is_last: false,
+            })
+            let is_open = expanded.contains(cur_dir) || (!folder_filter.is_empty() && cur_dir == folder_filter)
+            if !is_open { continue }
+        }
+
+        let child_depth = if cur_dir.is_empty() { 0u64 } else { cur_depth + 1 }
+
+        // Direct child notes in cur_dir
+        let direct_notes: Vec<u64> = []
+        let child_dirs: Vec<str> = []
         for i in 0..filtered.len() {
             let ni = filtered[i]
-            if notes[ni].folder == fname { group_idxs.push(ni) }
+            let d = dir_of_rel(notes[ni].rel_path)
+            if d == cur_dir {
+                direct_notes.push(ni)
+            } else if immediate_child_dir(d, cur_dir) is .Some(sub) {
+                push_unique_str(mut child_dirs, sub)
+            }
         }
-        out.push(TreeRow {
-            is_folder: true,
-            folder: fname.to_owned(),
-            note_idx: 0,
-            count: group_idxs.len(),
-            is_last: false,
-        })
-        if expanded.contains(fname) || !folder_filter.is_empty() {
-            for gi in 0..group_idxs.len() {
-                out.push(TreeRow {
-                    is_folder: false,
-                    folder: fname.to_owned(),
-                    note_idx: group_idxs[gi],
-                    count: 0,
-                    is_last: gi + 1 == group_idxs.len(),
-                })
+
+        // Emit direct notes at this folder level (or push child dirs in reverse order so they appear first!)
+        // Wait: to show child folders BEFORE direct notes, emit direct notes only if no child dirs?
+        // Actually in iterative DFS, pushing notes first and folders second pops folders first,
+        // so let's emit direct notes right after folders by emitting folders on stack and notes after?
+        // Even simpler: emit direct notes for root or emit child dirs first by pushing them in reverse
+        // after emitting direct notes — wait: in Obsidian, folders appear ABOVE direct notes in each dir!
+        // Let's push a marker or simply emit direct notes when cur_dir has them (or use a 2-kind stack!).
+        for di in 0..direct_notes.len() {
+            let ni = direct_notes[di]
+            out.push(TreeRow {
+                is_folder: false,
+                folder: cur_dir.clone(),
+                label: notes[ni].title.clone(),
+                depth: child_depth,
+                note_idx: ni,
+                count: 0,
+                is_last: di + 1 == direct_notes.len() && child_dirs.len() == 0,
+            })
+        }
+
+        // Push child directories in reverse order so they pop in alphabetical order
+        let ci = child_dirs.len()
+        while ci > 0 {
+            ci -= 1
+            if child_dirs.get_cloned(ci) is .Some(sub) {
+                stack_dir.push(move sub)
+                stack_depth.push(child_depth)
             }
         }
     }

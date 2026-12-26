@@ -8,7 +8,7 @@ pub fn apply_line_range_op(
     lo: u64,
     hi: u64,
     mut cmds: ui.Cmds<Msg>,
-) {
+) needs { std.sys.Process } {
     let ni = active_note_idx(s)
     if ni >= s.vault.notes.len() { return }
     let lines = split_lines_exact(s.vault.notes[ni].body)
@@ -25,6 +25,7 @@ pub fn apply_line_range_op(
             if lines.get_cloned(i) is .Some(l) { yanked.push(move l) }
         }
         s.vim_yank = std.text.join(yanked, "\n")
+        clipboard_copy(s.vim_yank)
         s.editor_line = start
         sync_cur_field(mut s)
         s.status = "${yanked.len()} line(s) yanked"
@@ -44,6 +45,7 @@ pub fn apply_line_range_op(
     }
     if out.len() == 0 { out.push("") }
     s.vim_yank = std.text.join(yanked, "\n")
+    clipboard_copy(s.vim_yank)
     s.vault.notes[ni].body = std.text.join(out, "\n")
     let _ = s.dirty_notes.insert(ni)
     s.editor_line = if start < out.len() { start } else { out.len() - 1 }
@@ -204,6 +206,22 @@ pub fn handle_ex_command(
         s.status = "opened ${s.keys.path}"
     } else if raw_cmd == "new" || raw_cmd == "enew" || raw_cmd == "tabe" {
         create_blank_note(mut s, 999)
+    } else if raw_cmd == "graph" {
+        s.show_graph = !s.show_graph
+    } else if raw_cmd == "daily" {
+        open_daily_note(mut s)
+    } else if raw_cmd == "zk" {
+        create_zk_note(mut s)
+    } else if raw_cmd == "home" {
+        open_homepage(mut s)
+    } else if raw_cmd == "bookmarks" || raw_cmd == "bm" {
+        s.show_bookmarks = !s.show_bookmarks
+        s.show_sidebar = true
+    } else if raw_cmd == "tabo" || raw_cmd == "only" {
+        close_other_tabs(mut s)
+    } else if raw_cmd.starts_with("rename ") {
+        let new_name: str = "${raw_cmd[7..raw_cmd.len()]}"
+        rename_active_note(mut s, new_name)
     } else if parse_line_num(raw_cmd) is .Some(n) {
         let cnt = note_line_count(s, active_note_idx(s))
         if cnt > 0 {
@@ -215,5 +233,154 @@ pub fn handle_ex_command(
         }
     } else if !raw_cmd.is_empty() {
         s.status = "E492: Not an editor command: $raw_cmd"
+    }
+}
+
+pub fn handle_vim_motion(mut s: App, kind: u8, mut cmds: ui.Cmds<Msg>) {
+    let cnt = if s.vim_count == 0 { 1u64 } else { s.vim_count }
+    s.vim_count = 0
+    let pend = s.vim_pending.clone()
+    s.vim_pending = ""
+    // h/l in Sidebar still cycle PARA folders!
+    if s.focus != .Editor {
+        if kind == 3 || kind == 4 {
+            let delta: i64 = if kind == 3 { -1 } else { 1 }
+            let folders = para_folders()
+            let cur: i64 = 0
+            for i in 0..folders.len() {
+                if folders.get_view(i) is .Some(fl) {
+                    if fl == s.folder { cur = i.to_i64(); break }
+                }
+            }
+            let n = folders.len().to_i64()
+            let next = ((cur + delta) % n + n) % n
+            s.folder = folders.get_cloned(next.to_u64()) ?? ""
+            s.sidebar_row = 0
+            s.sidebar_scroll = 0
+            let f = filter_notes(s.vault.notes.view_of(), s.query, s.folder)
+            if f.len() > 0 { push_history(mut s, f[0]) }
+        }
+        return
+    }
+    let ni = active_note_idx(s)
+    if ni >= s.vault.notes.len() { return }
+    let ln = active_line_text(s)
+    let n = ln.len()
+    let pid = active_pane_id(s)
+    let vm = active_view_mode(s)
+    if (pend == "d" || pend == "c") && (kind == 2 || kind == 5) {
+        let lines = split_lines_exact(s.vault.notes[ni].body)
+        if s.editor_line >= lines.len() { return }
+        push_undo(mut s, ni)
+        let start_c = clamp_normal_col(s.editor_col, n)
+        let end_c = if kind == 2 {
+            n
+        } else {
+            let c = start_c
+            for _ in 0..cnt {
+                while c < n && is_word_byte(ln.byte(c)) { c += 1 }
+                while c < n && !is_word_byte(ln.byte(c)) { c += 1 }
+            }
+            c
+        }
+        let pre: str = "${ln[0..start_c]}"
+        let suf: str = "${ln[end_c..n]}"
+        let next_ln = "$pre$suf"
+        let out: Vec<str> = []
+        for i in 0..lines.len() {
+            if i == s.editor_line { out.push(next_ln.clone()) }
+            else if lines.get_cloned(i) is .Some(l) { out.push(move l) }
+        }
+        s.vault.notes[ni].body = std.text.join(out, "\n")
+        let _ = s.dirty_notes.insert(ni)
+        if pend == "c" {
+            s.vim_insert = true
+            s.editor_col = start_c
+            sync_cur_field(mut s)
+            if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
+            cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
+        } else {
+            s.editor_col = clamp_normal_col(start_c, next_ln.len())
+            sync_cur_field(mut s)
+        }
+        return
+    }
+    if kind == 0 {
+        s.editor_col = 0
+        sync_cur_field(mut s)
+    } else if kind == 1 {
+        let c: u64 = 0
+        while c < n && (ln.byte(c) == ' ' || ln.byte(c) == '\t') { c += 1 }
+        s.editor_col = c
+        sync_cur_field(mut s)
+    } else if kind == 2 {
+        s.editor_col = clamp_normal_col(n, n)
+        sync_cur_field(mut s)
+    } else if kind == 3 {
+        if s.editor_col >= cnt { s.editor_col -= cnt } else { s.editor_col = 0 }
+        sync_cur_field(mut s)
+    } else if kind == 4 {
+        s.editor_col = clamp_normal_col(s.editor_col + cnt, n)
+        sync_cur_field(mut s)
+    } else if kind == 5 {
+        let c = clamp_normal_col(s.editor_col, n)
+        for _ in 0..cnt {
+            while c < n && is_word_byte(ln.byte(c)) { c += 1 }
+            while c < n && !is_word_byte(ln.byte(c)) { c += 1 }
+        }
+        s.editor_col = clamp_normal_col(c, n)
+        sync_cur_field(mut s)
+    } else if kind == 6 {
+        let c = clamp_normal_col(s.editor_col, n)
+        for _ in 0..cnt {
+            if c > 0 { c -= 1 }
+            while c > 0 && !is_word_byte(ln.byte(c)) { c -= 1 }
+            while c > 0 && is_word_byte(ln.byte(c - 1)) { c -= 1 }
+        }
+        s.editor_col = c
+        sync_cur_field(mut s)
+    } else if kind == 7 {
+        s.vim_insert = true
+        s.editor_col = n
+        sync_cur_field(mut s)
+        if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
+        cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
+    } else if kind == 8 {
+        let c: u64 = 0
+        while c < n && (ln.byte(c) == ' ' || ln.byte(c) == '\t') { c += 1 }
+        s.vim_insert = true
+        s.editor_col = c
+        sync_cur_field(mut s)
+        if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
+        cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
+    } else if kind == 9 {
+        s.vim_insert = true
+        if s.editor_col < n { s.editor_col += 1 }
+        sync_cur_field(mut s)
+        if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
+        cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
+    } else if kind == 10 || kind == 11 {
+        let lines = split_lines_exact(s.vault.notes[ni].body)
+        if s.editor_line >= lines.len() { return }
+        push_undo(mut s, ni)
+        let cut_at = clamp_normal_col(s.editor_col, n)
+        let pre: str = "${ln[0..cut_at]}"
+        let out: Vec<str> = []
+        for i in 0..lines.len() {
+            if i == s.editor_line { out.push(pre.clone()) }
+            else if lines.get_cloned(i) is .Some(l) { out.push(move l) }
+        }
+        s.vault.notes[ni].body = std.text.join(out, "\n")
+        let _ = s.dirty_notes.insert(ni)
+        if kind == 11 {
+            s.vim_insert = true
+            s.editor_col = cut_at
+            sync_cur_field(mut s)
+            if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
+            cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
+        } else {
+            s.editor_col = clamp_normal_col(cut_at, pre.len())
+            sync_cur_field(mut s)
+        }
     }
 }

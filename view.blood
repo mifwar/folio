@@ -4,9 +4,20 @@ priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cm
     let none = ui.Mods {}
     let shift = ui.Mods { shift: true }
     let ctrl = ui.Mods { ctrl: true }
+    let ctrl_shift = ui.Mods { ctrl: true, shift: true }
     let cmd = ui.Mods { cmd: true }
     let cmd_shift = ui.Mods { cmd: true, shift: true }
     let typing = vim_insert || cmd_mode
+
+    // Personal Obsidian workflows (matching .obsidian/hotkeys.json!)
+    v.key(.Char { ch: 'h' }, cmd, Msg.OpenHomepage)
+    v.key(.Char { ch: 'n' }, cmd, Msg.CreateZkNote)
+    v.key(.Char { ch: 't' }, ctrl_shift, Msg.OpenDailyNote)
+    v.key(.Char { ch: 'b' }, cmd_shift, Msg.ToggleBookmarks)
+    v.key(.Char { ch: 'g' }, cmd_shift, Msg.ToggleGraph)
+    v.key(.Char { ch: 'k' }, cmd_shift, Msg.CloseOtherTabs)
+    v.key(.Char { ch: 'r' }, cmd_shift, Msg.PromptRename)
+    v.key(.F { n: 2 }, none, Msg.PromptRename)
 
     // tmux / rex-style pane switching (always active)
     v.key(.Char { ch: 'h' }, ctrl, Msg.FocusPaneLeft)
@@ -355,6 +366,10 @@ fn draw(s: App, mut v: ui.View<Msg>) {
             }
 
             v.row("tb_r", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                ph_icon_btn(mut v, s.home, "btn_home", "house", 13.5, p.subtext, st_icon_btn, Msg.OpenHomepage)
+                ph_icon_btn(mut v, s.home, "btn_daily", "calendar", 13.5, p.subtext, st_icon_btn, Msg.OpenDailyNote)
+                ph_icon_btn(mut v, s.home, "btn_bm", "bookmark", 13.5, if s.show_bookmarks { p.lavender } else { p.subtext }, if s.show_bookmarks { st_icon_btn_sel } else { st_icon_btn }, Msg.ToggleBookmarks)
+                ph_icon_btn(mut v, s.home, "btn_gv", "network", 14.0, if s.show_graph { p.lavender } else { p.subtext }, if s.show_graph { st_icon_btn_sel } else { st_icon_btn }, Msg.ToggleGraph)
                 ph_icon_btn(mut v, s.home, "btn_zoom", "arrows-out-simple", 14.0, if s.zoomed { p.lavender } else { p.subtext }, if s.zoomed { st_icon_btn_sel } else { st_icon_btn }, Msg.ToggleZoom)
                 ph_chip_btn(mut v, s.home, "btn_theme", "palette", theme_display_name(s.theme), 13.0, p.subtext, st_chip, st_chip_txt, Msg.ToggleTheme)
                 v.button_styled("btn_vim", if s.vim_mode { "VIM" } else { "STD" }, if s.vim_mode { st_chip_sel } else { st_chip }, Msg.ToggleVim)
@@ -371,11 +386,16 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                 v.spring_size()
                 if s.show_sidebar && !s.zoomed {
                     v.row("sb_hdr", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                        v.row("sb_hdr_l", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
-                            ph_icon(mut v, s.home, "ic_sb_v", "magnifying-glass", 12.0, p.peach)
-                            v.text("sb_lbl", "VAULT", st_section)
+                        v.row("sb_hdr_l", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            v.button_styled("sb_t_files", "Files", if !s.show_bookmarks { st_chip_sel } else { st_chip }, Msg.ToggleBookmarks)
+                            v.button_styled("sb_t_bm", "Bookmarks (${s.bookmarks.len()})", if s.show_bookmarks { st_chip_sel } else { st_chip }, Msg.ToggleBookmarks)
                         }
-                        v.text("count", "${filtered.len()} / ${s.vault.notes.len()}", st_meta)
+                        v.row("sb_hdr_r", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                            if !s.show_bookmarks {
+                                ph_icon_btn(mut v, s.home, "btn_coll", "collapse", 12.0, p.overlay, st_icon_btn, Msg.CollapseAllFolders)
+                            }
+                            v.text("count", "${filtered.len()}", st_meta)
+                        }
                     }
 
                     v.field("search", "Search notes (⌘K or /)...", s.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: st_field }, { move q =>
@@ -431,6 +451,23 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                     let acc_curve = ui.motion.Spring { duration: 0.24, bounce: 0.0 }
                     let acc_tok = ui.motion.Token { enter: acc_curve, exit: acc_curve }
 
+                    if s.show_bookmarks {
+                        v.col("bm_list", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+                            if s.bookmarks.len() == 0 {
+                                v.text("bm_empty", "No bookmarks in .obsidian/bookmarks.json", st_meta)
+                            } else {
+                                for bi in 0..s.bookmarks.len() {
+                                    let .Some(bpath) = s.bookmarks.get_view(bi) else { continue }
+                                    let btitle = title_from_rel(bpath.to_owned())
+                                    v.row("bmr_$bi", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, style: st_note_row }) { mut v =>
+                                        v.on_click(Msg.JumpTitle { title: bpath.to_owned() })
+                                        ph_icon(mut v, s.home, "ic_bm_$bi", "bookmark", 12.0, p.lavender)
+                                        v.text("bmt_$bi", truncate_crumb(btitle, 26), st_note_txt)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
                     v.col("note_list", ui.Box { w: .Fill, h: .Fill, gap: 1.0 }) { mut v =>
                         let window: u64 = 18
                         let start = if s.sidebar_scroll < tree_rows.len() { s.sidebar_scroll } else { 0 }
@@ -438,104 +475,60 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                         if start > 0 {
                             v.text("above_notes", "↑ $start above", st_meta)
                         }
-                        let i = start
-                        while i < end {
-                            let .Some(row) = tree_rows.get_view(i) else { i += 1; continue }
+                        for i in start..end {
+                            let .Some(row) = tree_rows.get_view(i) else { continue }
                             let is_cursor = i == s.sidebar_row
                             if row.is_folder {
-                                let is_open = s.expanded.contains(row.folder) || !s.folder.is_empty()
+                                let is_open = s.expanded.contains(row.folder) || (!s.folder.is_empty() && row.folder == s.folder)
                                 let icon_name = if is_open { "folder-open" } else { "folder" }
                                 let chev_name = if is_open { "caret-down" } else { "caret-right" }
                                 let f_col = if is_cursor { p.lavender } else { p.overlay }
-                                v.row("fld_$i", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, justify: .SpaceBetween, align: .Center, style: if is_cursor { st_folder_sel } else { st_folder } }) { mut v =>
-                                    v.on_click(Msg.ToggleFolder { folder: row.folder.clone() })
-                                    v.row("fld_l_$i", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                                        ph_icon(mut v, s.home, "ic_ch_$i", chev_name, 9.5, p.overlay)
-                                        ph_icon(mut v, s.home, "ic_fld_$i", icon_name, 13.0, f_col)
-                                        v.text("fld_t_$i", row.folder, if is_cursor { st_fld_txt_sel } else { st_fld_txt })
+                                v.row("fldr_$i", ui.Box { w: .Fill, h: .Fixed { pt: 27.0 }, gap: 0.0, align: .Center }) { mut v =>
+                                    for d in 0..row.depth {
+                                        v.rect("fg_${i}_$d", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 27.0 } })
+                                        v.rect("fl_${i}_$d", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 27.0 }, style: st_tree_line })
                                     }
-                                    v.text("fld_c_$i", "${row.count}", st_fld_cnt)
-                                }
-
-                                // Collect consecutive visible child rows for this folder so the accordion height animates smoothly!
-                                let child_start = i + 1
-                                let child_end = child_start
-                                while child_end < end {
-                                    if tree_rows.get_view(child_end) is .Some(cr) {
-                                        if cr.is_folder { break }
-                                    }
-                                    child_end += 1
-                                }
-                                let child_cnt = child_end - child_start
-                                let target_h = if is_open { child_cnt.to_f32() * 28.0 } else { 0.0 }
-                                let anim_h = v.spring("acc_${row.folder}", target_h, acc_tok)
-                                if anim_h > 0.5 && child_cnt > 0 {
-                                    v.col("acc_box_${row.folder}", ui.Box { w: .Fill, h: .Fixed { pt: anim_h }, gap: 0.0, style: st_acc_clip }) { mut v =>
-                                        for ci in child_start..child_end {
-                                            let .Some(crow) = tree_rows.get_view(ci) else { continue }
-                                            let ni = crow.note_idx
-                                            let .Some(note) = s.vault.notes.get_view(ni) else { continue }
-                                            let is_sel = ni == cur_ni || (ci == s.sidebar_row)
-                                            let c_col = if is_sel { p.lavender } else { p.overlay }
-                                            v.row("tr_$ni", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 0.0, align: .Center }) { mut v =>
-                                                v.rect("tp_$ni", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 28.0 } })
-                                                if crow.is_last {
-                                                    v.col("tlc_$ni", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 28.0 }, gap: 0.0 }) { mut v =>
-                                                        v.rect("tlt_$ni", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 15.0 }, style: st_tree_line })
-                                                        v.rect("tlb_$ni", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 13.0 } })
-                                                    }
-                                                } else {
-                                                    v.rect("tl_$ni", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 28.0 }, style: st_tree_line })
-                                                }
-                                                v.rect("th_$ni", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 1.0 }, style: st_tree_line })
-                                                v.rect("tg_$ni", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 28.0 } })
-                                                v.row("n_$ni", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, style: if is_sel { st_note_row_sel } else { st_note_row } }) { mut v =>
-                                                    v.on_click(Msg.SelectNote { idx: ni })
-                                                    ph_icon(mut v, s.home, "ic_fn_$ni", "file-text", 12.0, c_col)
-                                                    v.text("nt_$ni", truncate_crumb(note.title, 26), if is_sel { st_note_txt_sel } else { st_note_txt })
-                                                }
-                                            }
+                                    v.row("fld_$i", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, justify: .SpaceBetween, align: .Center, style: if is_cursor { st_folder_sel } else { st_folder } }) { mut v =>
+                                        v.on_click(Msg.ToggleFolder { folder: row.folder.clone() })
+                                        v.row("fld_l_$i", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                                            ph_icon(mut v, s.home, "ic_ch_$i", chev_name, 9.0, p.overlay)
+                                            ph_icon(mut v, s.home, "ic_fld_$i", icon_name, 12.5, f_col)
+                                            v.text("fld_t_$i", truncate_crumb(row.label, 20), if is_cursor { st_fld_txt_sel } else { st_fld_txt })
                                         }
+                                        v.text("fld_c_$i", "${row.count}", st_fld_cnt)
                                     }
                                 }
-                                i = child_end
                             } else {
                                 let ni = row.note_idx
-                                let .Some(note) = s.vault.notes.get_view(ni) else { i += 1; continue }
+                                let .Some(note) = s.vault.notes.get_view(ni) else { continue }
                                 let is_sel = ni == cur_ni || is_cursor
                                 let f_col = if is_sel { p.lavender } else { p.overlay }
-                                if searching {
+                                if searching || row.depth == 0 {
                                     v.row("n_$ni", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, style: if is_sel { st_note_row_sel } else { st_note_row } }) { mut v =>
                                         v.on_click(Msg.SelectNote { idx: ni })
                                         ph_icon(mut v, s.home, "ic_sn_$ni", "file-text", 12.0, f_col)
-                                        v.text("nt_$ni", truncate_crumb(note.title, 28), if is_sel { st_note_txt_sel } else { st_note_txt })
+                                        v.text("nt_$ni", truncate_crumb(note.title, 26), if is_sel { st_note_txt_sel } else { st_note_txt })
                                     }
                                 } else {
-                                    v.row("tr_$ni", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 0.0, align: .Center }) { mut v =>
-                                        v.rect("tp_$ni", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 28.0 } })
-                                        if row.is_last {
-                                            v.col("tlc_$ni", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 28.0 }, gap: 0.0 }) { mut v =>
-                                                v.rect("tlt_$ni", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 15.0 }, style: st_tree_line })
-                                                v.rect("tlb_$ni", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 13.0 } })
-                                            }
-                                        } else {
-                                            v.rect("tl_$ni", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 28.0 }, style: st_tree_line })
+                                    v.row("tr_$ni", ui.Box { w: .Fill, h: .Fixed { pt: 27.0 }, gap: 0.0, align: .Center }) { mut v =>
+                                        for d in 0..row.depth {
+                                            v.rect("tp_${ni}_$d", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 27.0 } })
+                                            v.rect("tl_${ni}_$d", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 27.0 }, style: st_tree_line })
                                         }
-                                        v.rect("th_$ni", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 1.0 }, style: st_tree_line })
-                                        v.rect("tg_$ni", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 28.0 } })
-                                        v.row("n_$ni", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, style: if is_sel { st_note_row_sel } else { st_note_row } }) { mut v =>
+                                        v.rect("tg_$ni", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 27.0 } })
+                                        v.row("n_$ni", ui.Box { w: .Fill, h: .Fixed { pt: 25.0 }, gap: 6.0, align: .Center, style: if is_sel { st_note_row_sel } else { st_note_row } }) { mut v =>
                                             v.on_click(Msg.SelectNote { idx: ni })
                                             ph_icon(mut v, s.home, "ic_fn_$ni", "file-text", 12.0, f_col)
-                                            v.text("nt_$ni", truncate_crumb(note.title, 26), if is_sel { st_note_txt_sel } else { st_note_txt })
+                                            v.text("nt_$ni", truncate_crumb(note.title, 24), if is_sel { st_note_txt_sel } else { st_note_txt })
                                         }
                                     }
                                 }
-                                i += 1
                             }
                         }
                         if end < tree_rows.len() {
                             v.text("more_notes", "↓ ${tree_rows.len() - end} below", st_meta)
                         }
+                    }
                     }
                 }
             }
@@ -580,6 +573,8 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                         }
                     }
                 }
+            } else if s.show_graph {
+                draw_graph_view(mut v, s, p)
             } else {
                 let can_close = live_pane_ids(s).len() > 1
                 v.row("panes_area", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
@@ -593,6 +588,25 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                 if s.show_inspector && !s.zoomed && cur_ni < s.vault.notes.len() {
                     let .Some(note) = s.vault.notes.get_view(cur_ni) else { return }
                     let bl_count = note.backlinks.len()
+                    let headings = extract_headings(note.body)
+
+                    if headings.len() > 0 {
+                        v.col("toc_card", ui.Box { w: .Fill, gap: 4.0, style: st_insp_card }) { mut v =>
+                            v.row("toc_hrow", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+                                v.row("toc_hl", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                                    ph_icon(mut v, s.home, "ic_toc", "outline", 12.0, p.lavender)
+                                    v.text("toc_hdr", "OUTLINE", st_section)
+                                }
+                                v.text("toc_cnt", "${headings.len()}", st_count_badge)
+                            }
+                            let h_lim = if headings.len() > 12 { 12u64 } else { headings.len() }
+                            for hi in 0..h_lim {
+                                let .Some(hd) = headings.get_view(hi) else { continue }
+                                let ind = if hd.level == 1 { "" } else if hd.level == 2 { "  " } else { "    " }
+                                v.button_box("toc_$hi", "$ind${truncate_crumb(hd.text, 24)}", .Fill, .Hug, st_link_btn, Msg.JumpHeading { line_idx: hd.line_idx })
+                            }
+                        }
+                    }
 
                     v.col("bl_card", ui.Box { w: .Fill, gap: 6.0, style: st_insp_card }) { mut v =>
                         v.row("bl_hrow", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>

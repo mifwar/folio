@@ -1,0 +1,305 @@
+namespace folio
+
+@derive(Copy)
+pub struct GraphNode {
+    pub note_idx: u64
+    pub x: f32
+    pub y: f32
+    pub degree: u64
+    pub color: ui.Color
+}
+
+pub struct GraphState {
+    pub nodes: Vec<GraphNode>
+    pub edges: Vec<(u64, u64)>
+    pub show_orphans: bool
+    pub zoom: f32
+    pub pan_x: f32
+    pub pan_y: f32
+}
+
+priv fn graph_node_color(note: Note, p: Palette) -> ui.Color {
+    for i in 0..note.tags.len() {
+        if note.tags.get_view(i) is .Some(tg) {
+            if eq_icase(tg.to_owned(), "#programming") {
+                return ui.Color.from_rgb(0x5cadf6, 1.0)
+            }
+        }
+    }
+    if note.folder == "00 Quick Notes" { return ui.Color.from_rgb(0xd65c5c, 1.0) }
+    if note.folder == "01 Project" { return ui.Color.from_rgb(0xd6ad5c, 1.0) }
+    if note.folder == "03 Resources" { return ui.Color.from_rgb(0xadd65c, 1.0) }
+    if note.folder == "04 Archive" { return ui.Color.from_rgb(0x5cd65c, 1.0) }
+    p.lavender
+}
+
+priv fn approx_cos(a: f32) -> f32 {
+    // Wrap to [-pi, pi] then Bhaskara-style polynomial
+    let pi: f32 = 3.14159265
+    let two_pi: f32 = 6.2831853
+    let x = a
+    while x > pi { x = x - two_pi }
+    while x < -pi { x = x + two_pi }
+    let x2 = x * x
+    1.0 - x2 * 0.5 + (x2 * x2) * 0.04166667 - (x2 * x2 * x2) * 0.00138889
+}
+
+priv fn approx_sin(a: f32) -> f32 {
+    approx_cos(a - 1.5707963)
+}
+
+priv fn approx_sqrt(v: f32) -> f32 {
+    if v <= 0.0 { return 0.0 }
+    let x = v
+    let g = if v > 1.0 { v * 0.5 } else { 1.0 }
+    for _ in 0..7 {
+        g = 0.5 * (g + x / g)
+    }
+    g
+}
+
+pub fn compute_graph(notes: [Note], show_orphans: bool, p: Palette) -> GraphState {
+    // Map note_idx -> local graph node index (999999 = excluded)
+    let n_total = notes.len()
+    let note_to_g: Vec<u64> = []
+    for _ in 0..n_total { note_to_g.push(999999) }
+
+    // Count edges first so we know degrees & orphans
+    let raw_edges: Vec<(u64, u64)> = []
+    let deg: Vec<u64> = []
+    for _ in 0..n_total { deg.push(0) }
+
+    for src in 0..n_total {
+        for li in 0..notes[src].links.len() {
+            if notes[src].links.get_view(li) is .Some(target) {
+                if find_note_by_title(notes, target.to_owned()) is .Some(dst) {
+                    if dst != src {
+                        raw_edges.push((src, dst))
+                        deg[src] += 1
+                        deg[dst] += 1
+                    }
+                }
+            }
+        }
+    }
+
+    let g_nodes: Vec<GraphNode> = []
+    let golden: f32 = 2.3999632
+    let idx_in_g: u64 = 0
+    for i in 0..n_total {
+        if !show_orphans && deg[i] == 0 { continue }
+        note_to_g[i] = idx_in_g
+        let angle = idx_in_g.to_f32() * golden
+        let r = 24.0 * approx_sqrt(idx_in_g.to_f32() + 1.0)
+        g_nodes.push(GraphNode {
+            note_idx: i,
+            x: r * approx_cos(angle),
+            y: r * approx_sin(angle),
+            degree: deg[i],
+            color: graph_node_color(notes[i], p),
+        })
+        idx_in_g += 1
+    }
+
+    let g_edges: Vec<(u64, u64)> = []
+    for ei in 0..raw_edges.len() {
+        let (s_n, d_n) = raw_edges[ei]
+        let gs = note_to_g[s_n]
+        let gd = note_to_g[d_n]
+        if gs < g_nodes.len() && gd < g_nodes.len() {
+            g_edges.push((gs, gd))
+        }
+    }
+
+    // Fast force-directed layout (30 iterations)
+    let gn = g_nodes.len()
+    if gn > 1 && gn <= 450 {
+        let fx: Vec<f32> = []
+        let fy: Vec<f32> = []
+        for _ in 0..gn { fx.push(0.0); fy.push(0.0) }
+
+        for _ in 0..30 {
+            for i in 0..gn { fx[i] = 0.0; fy[i] = 0.0 }
+            // Repulsion (pairwise for connected graphs)
+            for i in 0..gn {
+                let xi = g_nodes[i].x
+                let yi = g_nodes[i].y
+                // Gentle center pull
+                fx[i] = fx[i] - xi * 0.035
+                fy[i] = fy[i] - yi * 0.035
+                for j in (i + 1)..gn {
+                    let dx = xi - g_nodes[j].x
+                    let dy = yi - g_nodes[j].y
+                    let d2 = dx * dx + dy * dy + 25.0
+                    if d2 < 24000.0 {
+                        let f = 680.0 / d2
+                        let rx = dx * f
+                        let ry = dy * f
+                        fx[i] = fx[i] + rx
+                        fy[i] = fy[i] + ry
+                        fx[j] = fx[j] - rx
+                        fy[j] = fy[j] - ry
+                    }
+                }
+            }
+            // Spring attraction along edges
+            for ei in 0..g_edges.len() {
+                let (a, b) = g_edges[ei]
+                let dx = g_nodes[b].x - g_nodes[a].x
+                let dy = g_nodes[b].y - g_nodes[a].y
+                let pull = 0.045
+                fx[a] = fx[a] + dx * pull
+                fy[a] = fy[a] + dy * pull
+                fx[b] = fx[b] - dx * pull
+                fy[b] = fy[b] - dy * pull
+            }
+            // Integrate with damping
+            for i in 0..gn {
+                let vx = if fx[i] > 18.0 { 18.0 } else if fx[i] < -18.0 { -18.0 } else { fx[i] }
+                let vy = if fy[i] > 18.0 { 18.0 } else if fy[i] < -18.0 { -18.0 } else { fy[i] }
+                g_nodes[i].x = g_nodes[i].x + vx * 0.55
+                g_nodes[i].y = g_nodes[i].y + vy * 0.55
+            }
+        }
+    }
+
+    GraphState {
+        nodes: move g_nodes,
+        edges: move g_edges,
+        show_orphans: show_orphans,
+        zoom: 1.0,
+        pan_x: 0.0,
+        pan_y: 0.0,
+    }
+}
+
+priv fn draw_filled_circle(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, color: ui.Color) {
+    let center = ui.canvas.Pt { x: cx, y: cy }
+    let segs: u64 = 12
+    let step: f32 = 6.2831853 / 12.0
+    for i in 0..segs {
+        let a0 = i.to_f32() * step
+        let a1 = (i + 1).to_f32() * step
+        let p0 = ui.canvas.Pt { x: cx + r * approx_cos(a0), y: cy + r * approx_sin(a0) }
+        let p1 = ui.canvas.Pt { x: cx + r * approx_cos(a1), y: cy + r * approx_sin(a1) }
+        c.tri_solid(center, p0, p1, color, 0)
+    }
+}
+
+pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette) {
+    let st_wrap = v.style(ui.Style { bg: .Some(p.base), pad: ui.Insets.all(14.0) })
+    let st_hdr = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(16.0, 1) })
+    let st_meta = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.5, 0) })
+    let st_btn = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        hover_bg: .Some(p.surface1),
+        radius: 6.0,
+        color: .Some(p.text),
+        pad: ui.Insets.xy(9.0, 4.0),
+        font: ui.Font.sized(11.5, 0),
+        animate: true,
+    })
+    let st_btn_on = v.style(ui.Style {
+        bg: .Some(p.lavender),
+        radius: 6.0,
+        color: .Some(p.crust),
+        pad: ui.Insets.xy(9.0, 4.0),
+        font: ui.Font.sized(11.5, 1),
+        animate: true,
+    })
+    let st_canvas_box = v.style(ui.Style {
+        bg: .Some(p.crust),
+        border: .Some(p.surface0),
+        border_w: 1.0,
+        radius: 10.0,
+        clip_children: true,
+    })
+    let st_hub = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        hover_bg: .Some(p.surface0),
+        radius: 6.0,
+        color: .Some(p.subtext),
+        pad: ui.Insets.xy(8.0, 4.0),
+        font: ui.Font.sized(12.0, 0),
+        animate: true,
+    })
+
+    let g = s.graph
+    let cur_ni = active_note_idx(s)
+    let edge_col = p.surface1
+    let ring_col = p.lavender
+
+    v.col("graph_view", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: st_wrap }) { mut v =>
+        v.row("gv_hdr", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("gv_hl", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                v.text("gv_t", "Graph View", st_hdr)
+                v.text("gv_cnt", "${g.nodes.len()} nodes · ${g.edges.len()} links · drag to pan", st_meta)
+            }
+            v.row("gv_hr", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.button_styled("gv_orph", if g.show_orphans { "Orphans: On" } else { "Orphans: Off" }, if g.show_orphans { st_btn_on } else { st_btn }, Msg.ToggleGraphOrphans)
+                v.button_styled("gv_zm", "−", st_btn, Msg.GraphZoom { factor: 0.8 })
+                v.button_styled("gv_zr", "Reset", st_btn, Msg.GraphReset)
+                v.button_styled("gv_zp", "+", st_btn, Msg.GraphZoom { factor: 1.25 })
+                v.button_styled("gv_cls", "Close", st_btn, Msg.ToggleGraph)
+            }
+        }
+
+        v.row("gv_body", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+            // Metal GPU Canvas
+            v.row("gv_cwrap", ui.Box { w: .Fill, h: .Fill, style: st_canvas_box }) { mut v =>
+                v.on_drag({ ev =>
+                    if ev.kind == .Move {
+                        .Some(Msg.GraphPan { dx: ev.dx, dy: ev.dy })
+                    } else {
+                        .None
+                    }
+                })
+                let nodes_copy = g.nodes.clone()
+                let edges_copy = g.edges.clone()
+                let zoom = g.zoom
+                let px = g.pan_x
+                let py = g.pan_y
+                v.canvas_static("gv_canvas", ui.Size { w: 720.0, h: 640.0 }) { mut c =>
+                    let cx: f32 = 360.0 + px
+                    let cy: f32 = 320.0 + py
+                    let edge_st = ui.canvas.StrokeStyle { ink: edge_col, width: 1.2 }
+                    for ei in 0..edges_copy.len() {
+                        let (a, b) = edges_copy[ei]
+                        if a < nodes_copy.len() && b < nodes_copy.len() {
+                            let pa = ui.canvas.Pt { x: cx + nodes_copy[a].x * zoom, y: cy + nodes_copy[a].y * zoom }
+                            let pb = ui.canvas.Pt { x: cx + nodes_copy[b].x * zoom, y: cy + nodes_copy[b].y * zoom }
+                            c.line(pa, pb, edge_st)
+                        }
+                    }
+                    for i in 0..nodes_copy.len() {
+                        let nd = nodes_copy[i]
+                        let nx = cx + nd.x * zoom
+                        let ny = cy + nd.y * zoom
+                        let deg_f = nd.degree.to_f32()
+                        let rad = (3.5 + (if deg_f > 12.0 { 12.0 } else { deg_f }) * 0.55) * (if zoom > 1.4 { 1.4 } else if zoom < 0.6 { 0.6 } else { zoom })
+                        draw_filled_circle(mut c, nx, ny, rad, nd.color)
+                        if nd.note_idx == cur_ni {
+                            let ring_st = ui.canvas.StrokeStyle { ink: ring_col, width: 2.0 }
+                            c.arc(ui.canvas.Pt { x: nx, y: ny }, rad + 3.5, 0.0, 6.2831853, ring_st)
+                        }
+                    }
+                }
+            }
+
+            // Right Hub Notes panel (click any top-connected note to jump straight to it!)
+            v.col("gv_hubs", ui.Box { w: .Fixed { pt: 210.0 }, h: .Fill, gap: 4.0 }) { mut v =>
+                v.text("gv_ht", "CONNECTED HUBS", st_meta)
+                let shown: u64 = 0
+                for i in 0..g.nodes.len() {
+                    if shown >= 18 { break }
+                    let nd = g.nodes[i]
+                    if nd.degree < 2 { continue }
+                    if s.vault.notes.get_view(nd.note_idx) is .Some(note) {
+                        v.button_box("gvh_$i", "${note.title} (${nd.degree})", .Fill, .Hug, st_hub, Msg.OpenFromGraph { idx: nd.note_idx })
+                        shown += 1
+                    }
+                }
+            }
+        }
+    }
+}

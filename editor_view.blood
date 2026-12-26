@@ -24,6 +24,12 @@ priv fn sf_symbol_name(name: str) -> str {
     if name == "link" { return "link" }
     if name == "tag" { return "tag" }
     if name == "plus" { return "plus" }
+    if name == "bookmark" { return "bookmark" }
+    if name == "calendar" { return "calendar" }
+    if name == "house" { return "house" }
+    if name == "network" { return "point.3.connected.trianglepath.dotted" }
+    if name == "collapse" { return "rectangle.compress.vertical" }
+    if name == "outline" { return "list.bullet.indent" }
     "doc.text"
 }
 
