@@ -10,8 +10,7 @@ pub enum ViewMode {
 @derive(Copy, std.Eq)
 pub enum FocusPane {
     Sidebar
-    Pane1
-    Pane2
+    Editor
     Inspector
 }
 
@@ -23,11 +22,13 @@ pub struct EditorPane {
 
 pub enum Msg {
     SelectNote { idx: u64 }
-    NewBlankNote { pane: u8 }
-    SelectTab { pane: u8, tab_idx: u64 }
-    CloseTab { pane: u8, tab_idx: u64 }
+    NewBlankNote { pane: u64 }
+    SelectTab { pane: u64, tab_idx: u64 }
+    CloseTab { pane: u64, tab_idx: u64 }
     CycleTab { delta: i64 }
-    ToggleSplitPane
+    SplitPane { pane: u64, dir: SplitDir }
+    ClosePane { pane: u64 }
+    ResizeSplit { node_idx: u64, delta: f32 }
     ToggleFolder { folder: str }
     StepCurrentPane { delta: i64 }
     JumpEdge { bottom: bool }
@@ -36,7 +37,7 @@ pub enum Msg {
     NavForward
     FocusPaneLeft
     FocusPaneRight
-    SetFocusPane { pane: FocusPane }
+    FocusEditorPane { pane: u64 }
     ToggleZoom
     ToggleHelp
     SetQuery { text: str }
@@ -47,7 +48,7 @@ pub enum Msg {
     JumpTitle { title: str }
     EditLine { note_idx: u64, line_idx: u64, text: str }
     EditActiveField { note_idx: u64, line_idx: u64, change: ui.FieldChange }
-    StartInlineEdit { pane: u8, note_idx: u64, line_idx: u64 }
+    StartInlineEdit { pane: u64, note_idx: u64, line_idx: u64 }
     EnterInsert { after_new_line: bool }
     InsertLineAbove
     DeleteChar
@@ -76,10 +77,10 @@ pub struct App {
     pub vault: Vault
     pub home: str
     pub keys: KeyConfig
-    pub pane1: EditorPane
-    pub pane2: EditorPane
-    pub split_pane: bool
-    pub active_pane: u8
+    pub panes: Vec<EditorPane>
+    pub active_pane: u64
+    pub split_nodes: Vec<SplitNode>
+    pub split_root: u64
     pub dirty_notes: Set<u64>
     pub inline_edit_line: Option<u64>
     pub editor_line: u64
@@ -142,11 +143,8 @@ priv fn push_undo(mut s: App, note_idx: u64) {
     }
 }
 
-priv fn editor_field_id(pane_id: u8, mode: ViewMode, note_idx: u64, line_idx: u64) -> ui.Id {
-    let base = ui.key("shell")
-        .child("workspace")
-        .child("panes_area")
-        .child("pane_$pane_id")
+priv fn editor_field_id(s: App, pane_id: u64, mode: ViewMode, note_idx: u64, line_idx: u64) -> ui.Id {
+    let base = pane_ui_id(s, pane_id)
     match mode {
         .Preview => base.child("sc_p_$pane_id").child("sc_p_col_$pane_id").child("il_${pane_id}_${note_idx}_$line_idx")
         .Edit => base.child("sc_e_$pane_id").child("ed_${pane_id}_${note_idx}_$line_idx").child("ef_${pane_id}_${note_idx}_$line_idx")
@@ -155,11 +153,11 @@ priv fn editor_field_id(pane_id: u8, mode: ViewMode, note_idx: u64, line_idx: u6
 }
 
 priv fn active_view_mode(s: App) -> ViewMode {
-    if s.active_pane == 2 && s.split_pane { s.pane2.view_mode } else { s.pane1.view_mode }
+    if s.active_pane < s.panes.len() { s.panes[s.active_pane].view_mode } else { .Preview }
 }
 
-priv fn active_pane_id(s: App) -> u8 {
-    if s.active_pane == 2 && s.split_pane { 2 } else { 1 }
+priv fn active_pane_id(s: App) -> u64 {
+    if s.active_pane < s.panes.len() { s.active_pane } else { 0 }
 }
 
 priv fn split_lines_exact(s: str) -> Vec<str> {
@@ -216,10 +214,9 @@ priv fn is_word_byte(b: u8) -> bool {
 }
 
 priv fn active_note_idx(s: App) -> u64 {
-    let p = if s.active_pane == 2 && s.split_pane { s.pane2 } else { s.pane1 }
-    if p.tabs.len() == 0 { return 0 }
-    let t = if p.active_tab < p.tabs.len() { p.active_tab } else { p.tabs.len() - 1 }
-    p.tabs[t]
+    if s.panes.len() == 0 { return 0 }
+    let pid = if s.active_pane < s.panes.len() { s.active_pane } else { 0 }
+    pane_note_idx(s.panes[pid])
 }
 
 priv fn pane_note_idx(p: EditorPane) -> u64 {
@@ -258,10 +255,9 @@ priv fn close_tab_in_pane(mut p: EditorPane, tab_idx: u64) {
 
 priv fn push_history(mut s: App, idx: u64) {
     let cur = active_note_idx(s)
-    if s.active_pane == 2 && s.split_pane {
-        open_note_in_pane(mut s.pane2, idx, false)
-    } else {
-        open_note_in_pane(mut s.pane1, idx, false)
+    let pid = active_pane_id(s)
+    if pid < s.panes.len() {
+        open_note_in_pane(mut s.panes[pid], idx, false)
     }
     s.insp_sel = 0
     if cur == idx && s.history.len() > 0 { return }
@@ -319,30 +315,10 @@ priv fn truncate_crumb(s: str, max_len: u64) -> str {
 }
 
 
-priv fn inline_field_id(pane_id: u8, note_idx: u64, line_idx: u64) -> ui.Id {
-    ui.key("shell")
-        .child("workspace")
-        .child("panes_area")
-        .child("pane_$pane_id")
+priv fn inline_field_id(s: App, pane_id: u64, note_idx: u64, line_idx: u64) -> ui.Id {
+    pane_ui_id(s, pane_id)
         .child("sc_p_$pane_id")
         .child("sc_p_col_$pane_id")
         .child("il_${pane_id}_${note_idx}_$line_idx")
-}
-
-
-priv fn step_pane_focus(s: App, dir: i64) -> FocusPane {
-    let order: Vec<FocusPane> = []
-    if s.show_sidebar && !s.zoomed { order.push(.Sidebar) }
-    order.push(.Pane1)
-    if s.split_pane { order.push(.Pane2) }
-    if s.show_inspector && !s.zoomed { order.push(.Inspector) }
-    let n = order.len().to_i64()
-    if n <= 1 { return .Pane1 }
-    let cur: i64 = 0
-    for i in 0..order.len() {
-        if order[i] == s.focus { cur = i.to_i64(); break }
-    }
-    let next = ((cur + dir) % n + n) % n
-    order[next.to_u64()]
 }
 

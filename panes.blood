@@ -1,0 +1,226 @@
+namespace folio
+
+@derive(Copy, std.Eq)
+pub enum SplitDir {
+    Horizontal
+    Vertical
+}
+
+@derive(Copy)
+pub enum SplitNode {
+    Leaf { pane_id: u64 }
+    Branch { dir: SplitDir, ratio: f32, first: u64, second: u64 }
+}
+
+pub fn collect_live_panes(nodes: Vec<SplitNode>, root: u64, mut out: Vec<u64>) {
+    let stack: Vec<u64> = [root]
+    while stack.len() > 0 {
+        let idx = stack[stack.len() - 1]
+        let _ = try stack.pop()
+        if idx >= nodes.len() { continue }
+        match nodes[idx] {
+            .Leaf { pane_id } => out.push(pane_id)
+            .Branch { dir: _, ratio: _, first, second } => {
+                stack.push(second)
+                stack.push(first)
+            }
+        }
+    }
+}
+
+pub fn live_pane_ids(s: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    collect_live_panes(s.split_nodes, s.split_root, mut out)
+    out
+}
+
+priv fn find_leaf_node(nodes: Vec<SplitNode>, root: u64, target_pane: u64) -> Option<u64> {
+    let stack: Vec<u64> = [root]
+    while stack.len() > 0 {
+        let idx = stack[stack.len() - 1]
+        let _ = try stack.pop()
+        if idx >= nodes.len() { continue }
+        match nodes[idx] {
+            .Leaf { pane_id } => if pane_id == target_pane { return .Some(idx) }
+            .Branch { dir: _, ratio: _, first, second } => {
+                stack.push(second)
+                stack.push(first)
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_parent_of_leaf(nodes: Vec<SplitNode>, root: u64, target_pane: u64) -> Option<(u64, u64)> {
+    let stack: Vec<u64> = [root]
+    while stack.len() > 0 {
+        let idx = stack[stack.len() - 1]
+        let _ = try stack.pop()
+        if idx >= nodes.len() { continue }
+        match nodes[idx] {
+            .Leaf { pane_id: _ } => {}
+            .Branch { dir: _, ratio: _, first, second } => {
+                if first < nodes.len() {
+                    if nodes[first] is .Leaf { pane_id } {
+                        if pane_id == target_pane { return .Some((idx, second)) }
+                    }
+                }
+                if second < nodes.len() {
+                    if nodes[second] is .Leaf { pane_id } {
+                        if pane_id == target_pane { return .Some((idx, first)) }
+                    }
+                }
+                stack.push(second)
+                stack.push(first)
+            }
+        }
+    }
+    .None
+}
+
+pub fn split_pane_at(mut s: App, target_pane: u64, dir: SplitDir) {
+    let .Some(leaf_idx) = find_leaf_node(s.split_nodes, s.split_root, target_pane) else { return }
+    let cur_ni = if target_pane < s.panes.len() { pane_note_idx(s.panes[target_pane]) } else { 0 }
+    let cur_vm = if target_pane < s.panes.len() { s.panes[target_pane].view_mode } else { ViewMode.Preview }
+    let new_pane_id = s.panes.len()
+    s.panes.push(EditorPane { tabs: [cur_ni], active_tab: 0, view_mode: cur_vm })
+
+    let first_idx = s.split_nodes.len()
+    s.split_nodes.push(SplitNode.Leaf { pane_id: target_pane })
+    let second_idx = s.split_nodes.len()
+    s.split_nodes.push(SplitNode.Leaf { pane_id: new_pane_id })
+    s.split_nodes[leaf_idx] = SplitNode.Branch {
+        dir: dir,
+        ratio: 0.5,
+        first: first_idx,
+        second: second_idx,
+    }
+    s.active_pane = new_pane_id
+    s.focus = .Editor
+    s.vim_insert = false
+    sync_cur_field(mut s)
+    s.status = if dir == .Horizontal { "split pane right" } else { "split pane down" }
+}
+
+pub fn close_pane_at(mut s: App, target_pane: u64) {
+    let live = live_pane_ids(s)
+    if live.len() <= 1 { return }
+    let .Some((parent_idx, sibling_idx)) = find_parent_of_leaf(s.split_nodes, s.split_root, target_pane) else { return }
+    let .Some(sib) = s.split_nodes.get_cloned(sibling_idx) else { return }
+    s.split_nodes[parent_idx] = move sib
+
+    let next_live = live_pane_ids(s)
+    if next_live.len() > 0 {
+        s.active_pane = next_live[0]
+        s.focus = .Editor
+        s.vim_insert = false
+        sync_cur_field(mut s)
+    }
+    s.status = "closed pane"
+}
+
+pub fn resize_split_node(mut s: App, node_idx: u64, delta_px: f32) {
+    if node_idx >= s.split_nodes.len() { return }
+    match s.split_nodes[node_idx] {
+        .Leaf { pane_id: _ } => {}
+        .Branch { dir, ratio, first, second } => {
+            let scale = if dir == .Horizontal { 900.0 } else { 680.0 }
+            let next_r = ratio + (delta_px / scale)
+            let clamped = if next_r < 0.18 { 0.18 } else if next_r > 0.82 { 0.82 } else { next_r }
+            s.split_nodes[node_idx] = SplitNode.Branch {
+                dir: dir,
+                ratio: clamped,
+                first: first,
+                second: second,
+            }
+        }
+    }
+}
+
+pub fn step_focus_rex(mut s: App, dir: i64) {
+    let ring: Vec<i64> = []
+    if s.show_sidebar && !s.zoomed { ring.push(-1) }
+    let live = live_pane_ids(s)
+    for i in 0..live.len() {
+        ring.push(live[i].to_i64())
+    }
+    if s.show_inspector && !s.zoomed { ring.push(-2) }
+    let n = ring.len().to_i64()
+    if n <= 1 { return }
+
+    let cur_code: i64 = match s.focus {
+        .Sidebar => -1
+        .Inspector => -2
+        .Editor => s.active_pane.to_i64()
+    }
+    let cur_idx: i64 = 0
+    for i in 0..ring.len() {
+        if ring[i] == cur_code { cur_idx = i.to_i64(); break }
+    }
+    let next_idx = ((cur_idx + dir) % n + n) % n
+    let target = ring[next_idx.to_u64()]
+    if target == -1 {
+        s.focus = .Sidebar
+    } else if target == -2 {
+        s.focus = .Inspector
+    } else {
+        s.focus = .Editor
+        s.active_pane = target.to_u64()
+        sync_cur_field(mut s)
+    }
+}
+
+pub fn pane_ui_id(s: App, target_pane: u64) -> ui.Id {
+    let root_base = ui.key("shell").child("workspace").child("panes_area")
+    let nodes = s.split_nodes.view_of()
+    let stack_idx: Vec<u64> = [s.split_root]
+    let stack_id: Vec<ui.Id> = [root_base]
+    while stack_idx.len() > 0 {
+        let last = stack_idx.len() - 1
+        let idx = stack_idx[last]
+        let base = stack_id[last]
+        let _ = try stack_idx.pop()
+        let _ = try stack_id.pop()
+        if idx >= nodes.len() { continue }
+        match nodes[idx] {
+            .Leaf { pane_id } => {
+                if pane_id == target_pane { return base.child("pane_$pane_id") }
+            }
+            .Branch { dir, ratio: _, first, second } => {
+                let branch_id = match dir {
+                    .Horizontal => base.child("sp_h_$idx")
+                    .Vertical => base.child("sp_v_$idx")
+                }
+                let first_base = match dir {
+                    .Horizontal => branch_id
+                    .Vertical => branch_id.child("sp_vt_$idx")
+                }
+                let second_base = match dir {
+                    .Horizontal => branch_id
+                    .Vertical => branch_id.child("sp_vb_$idx")
+                }
+                stack_idx.push(second)
+                stack_id.push(second_base)
+                stack_idx.push(first)
+                stack_id.push(first_base)
+            }
+        }
+    }
+    root_base.child("pane_$target_pane")
+}
+
+test "n-pane split tree collect and resize" {
+    let nodes: Vec<SplitNode> = [
+        SplitNode.Branch { dir: .Horizontal, ratio: 0.5, first: 1, second: 2 },
+        SplitNode.Leaf { pane_id: 0 },
+        SplitNode.Branch { dir: .Vertical, ratio: 0.5, first: 3, second: 4 },
+        SplitNode.Leaf { pane_id: 1 },
+        SplitNode.Leaf { pane_id: 2 },
+    ]
+    let out: Vec<u64> = []
+    collect_live_panes(nodes, 0, mut out)
+    assert(out.len() == 3)
+    assert(out[0] == 0)
+    assert(out[1] == 1)
+    assert(out[2] == 2)
+}

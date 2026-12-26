@@ -9,7 +9,9 @@ priv fn sf_symbol_name(name: str) -> str {
     if name == "eye" { return "eye" }
     if name == "columns" { return "rectangle.split.2x1" }
     if name == "code" { return "chevron.left.forwardslash.chevron.right" }
-    if name == "split-horizontal" { return "square.split.2x1" }
+    if name == "split-horizontal" { return "rectangle.split.2x1" }
+    if name == "split-vertical" { return "rectangle.split.1x2" }
+    if name == "xmark" { return "xmark" }
     if name == "arrows-out-simple" { return "arrow.up.left.and.arrow.down.right" }
     if name == "palette" { return "paintpalette" }
     if name == "keyboard" { return "keyboard" }
@@ -107,7 +109,7 @@ priv fn draw_inline_editor(
     mut v: ui.View<Msg>,
     body: str,
     note_idx: u64,
-    pane_id: u8,
+    pane_id: u64,
     cursor_line: Option<u64>,
     cursor_col: u64,
     cur_field: ui.TextField,
@@ -275,8 +277,9 @@ priv fn draw_editor_pane(
     mut v: ui.View<Msg>,
     s: App,
     pane: EditorPane,
-    pane_id: u8,
+    pane_id: u64,
     focused: bool,
+    can_close: bool,
     p: Palette,
 ) {
     let st_pane = v.style(ui.Style {
@@ -350,28 +353,43 @@ priv fn draw_editor_pane(
     })
 
     let ni = pane_note_idx(pane)
-    let target_focus = if pane_id == 2 { FocusPane.Pane2 } else { FocusPane.Pane1 }
+    let st_pane_act = v.style(ui.Style {
+        bg: .Some(p.base),
+        hover_bg: .Some(p.surface0),
+        radius: 5.0,
+        pad: ui.Insets.xy(5.0, 4.0),
+        animate: true,
+    })
 
     v.col("pane_$pane_id", ui.Box { w: .Fill, h: .Fill, gap: 8.0, style: st_pane }) { mut v =>
-        // TAB BAR
-        v.row("tabbar_$pane_id", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
-            let max_tabs = if pane.tabs.len() > 6 { 6u64 } else { pane.tabs.len() }
-            for ti in 0..max_tabs {
-                let t_ni = pane.tabs[ti]
-                let .Some(tnote) = s.vault.notes.get_view(t_ni) else { continue }
-                let is_act = ti == pane.active_tab
-                let dirty_mark = if s.dirty_notes.contains(t_ni) { "● " } else { "" }
-                let t_lbl = "$dirty_mark${truncate_crumb(tnote.title, 18)}"
-                v.row("tb_${pane_id}_$ti", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
-                    v.button_styled("tab_${pane_id}_$ti", t_lbl, if is_act { st_tab_sel } else { st_tab }, Msg.SelectTab { pane: pane_id, tab_idx: ti })
-                    if pane.tabs.len() > 1 {
-                        v.button_styled("tabx_${pane_id}_$ti", "×", st_close, Msg.CloseTab { pane: pane_id, tab_idx: ti })
+        // TAB BAR + REX-STYLE PER-PANE SPLIT/CLOSE CONTROLS
+        v.row("tabbar_$pane_id", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("tabbar_l_$pane_id", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                let max_tabs = if pane.tabs.len() > 6 { 6u64 } else { pane.tabs.len() }
+                for ti in 0..max_tabs {
+                    let t_ni = pane.tabs[ti]
+                    let .Some(tnote) = s.vault.notes.get_view(t_ni) else { continue }
+                    let is_act = ti == pane.active_tab
+                    let dirty_mark = if s.dirty_notes.contains(t_ni) { "● " } else { "" }
+                    let t_lbl = "$dirty_mark${truncate_crumb(tnote.title, 18)}"
+                    v.row("tb_${pane_id}_$ti", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                        v.button_styled("tab_${pane_id}_$ti", t_lbl, if is_act { st_tab_sel } else { st_tab }, Msg.SelectTab { pane: pane_id, tab_idx: ti })
+                        if pane.tabs.len() > 1 {
+                            v.button_styled("tabx_${pane_id}_$ti", "×", st_close, Msg.CloseTab { pane: pane_id, tab_idx: ti })
+                        }
                     }
                 }
+                ph_icon_btn(mut v, s.home, "tab_new_$pane_id", "plus", 12.0, p.overlay, st_pane_act, Msg.NewBlankNote { pane: pane_id })
             }
-            ph_icon_btn(mut v, s.home, "tab_new_$pane_id", "plus", 12.5, p.subtext, st_tab, Msg.NewBlankNote { pane: pane_id })
-            if s.split_pane && !focused {
-                v.button_styled("focus_$pane_id", "Focus", st_close, Msg.SetFocusPane { pane: target_focus })
+            v.row("tabbar_r_$pane_id", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                if !focused && can_close {
+                    v.button_styled("focus_$pane_id", "Focus", st_close, Msg.FocusEditorPane { pane: pane_id })
+                }
+                ph_icon_btn(mut v, s.home, "sph_$pane_id", "split-horizontal", 12.5, p.overlay, st_pane_act, Msg.SplitPane { pane: pane_id, dir: .Horizontal })
+                ph_icon_btn(mut v, s.home, "spv_$pane_id", "split-vertical", 12.5, p.overlay, st_pane_act, Msg.SplitPane { pane: pane_id, dir: .Vertical })
+                if can_close {
+                    ph_icon_btn(mut v, s.home, "clsp_$pane_id", "xmark", 11.5, p.overlay, st_pane_act, Msg.ClosePane { pane: pane_id })
+                }
             }
         }
         v.rect("tab_hr_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
@@ -432,6 +450,75 @@ priv fn draw_editor_pane(
     }
 }
 
+priv fn draw_split_tree(
+    mut v: ui.View<Msg>,
+    s: App,
+    node_idx: u64,
+    can_close: bool,
+    p: Palette,
+) {
+    if node_idx >= s.split_nodes.len() { return }
+    let .Some(node) = s.split_nodes.get_view(node_idx) else { return }
+    let st_handle = v.style(ui.Style {
+        bg: .Some(p.crust),
+        hover_bg: .Some(p.lavender),
+        pressed_bg: .Some(p.lavender),
+        animate: true,
+    })
+    match node {
+        .Leaf { pane_id } => {
+            if pane_id < s.panes.len() {
+                let is_foc = s.focus == .Editor && s.active_pane == pane_id
+                draw_editor_pane(mut v, s, s.panes[pane_id], pane_id, is_foc, can_close, p)
+            }
+        }
+        .Branch { dir, ratio, first, second } => {
+            let bi = node_idx
+            match dir {
+                .Horizontal => {
+                    v.grid("sp_h_$node_idx", ui.Box { w: .Fill, h: .Fill }, [
+                        ui.GridTrack.fr(ratio),
+                        ui.GridTrack.fixed(5.0),
+                        ui.GridTrack.fr(1.0 - ratio),
+                    ]) { mut v =>
+                        draw_split_tree(mut v, s, first, can_close, p)
+                        v.row("hdl_h_$node_idx", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fill, style: st_handle }) { mut v =>
+                            v.on_drag({ ev =>
+                                if ev.kind == .Move {
+                                    .Some(Msg.ResizeSplit { node_idx: bi, delta: ev.dx })
+                                } else {
+                                    .None
+                                }
+                            })
+                        }
+                        draw_split_tree(mut v, s, second, can_close, p)
+                    }
+                }
+                .Vertical => {
+                    let top_h = ratio * 680.0
+                    v.col("sp_v_$node_idx", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                        v.row("sp_vt_$node_idx", ui.Box { w: .Fill, h: .Fixed { pt: top_h } }) { mut v =>
+                            draw_split_tree(mut v, s, first, can_close, p)
+                        }
+                        v.row("hdl_v_$node_idx", ui.Box { w: .Fill, h: .Fixed { pt: 5.0 }, style: st_handle }) { mut v =>
+                            v.on_drag({ ev =>
+                                if ev.kind == .Move {
+                                    .Some(Msg.ResizeSplit { node_idx: bi, delta: ev.dy })
+                                } else {
+                                    .None
+                                }
+                            })
+                        }
+                        v.row("sp_vb_$node_idx", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            draw_split_tree(mut v, s, second, can_close, p)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cmd_mode: bool, keys: KeyConfig) {
     let none = ui.Mods {}
     let shift = ui.Mods { shift: true }
@@ -449,11 +536,13 @@ priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cm
     v.key(.Tab, shift, Msg.FocusPaneLeft)
     v.key(.Char { ch: 'z' }, ctrl, Msg.ToggleZoom)
 
-    // Multi-tab & Multi-pane & Save (always active)
+    // Multi-tab & Rex N-pane splits & Save (always active)
     v.key(.Char { ch: 's' }, cmd, Msg.SaveNote)
-    v.key(.Char { ch: 'd' }, cmd, Msg.ToggleSplitPane)
-    v.key(.Char { ch: 't' }, cmd, Msg.NewBlankNote { pane: 0 })
-    v.key(.Char { ch: 'w' }, cmd, Msg.CloseTab { pane: 0, tab_idx: 999 })
+    v.key(.Char { ch: 'd' }, cmd, Msg.SplitPane { pane: 999, dir: .Horizontal })
+    v.key(.Char { ch: 'd' }, ctrl, Msg.SplitPane { pane: 999, dir: .Vertical })
+    v.key(.Char { ch: 't' }, cmd, Msg.NewBlankNote { pane: 999 })
+    v.key(.Char { ch: 'w' }, cmd, Msg.CloseTab { pane: 999, tab_idx: 999 })
+    v.key(.Char { ch: 'w' }, cmd_shift, Msg.ClosePane { pane: 999 })
     v.key(.Char { ch: '[' }, cmd_shift, Msg.CycleTab { delta: -1 })
     v.key(.Char { ch: ']' }, cmd_shift, Msg.CycleTab { delta: 1 })
 
@@ -544,7 +633,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
     bind_shortcuts(mut v, s.vim_mode, s.vim_insert, s.cmd_mode, s.keys)
     let p = palette(s.theme)
     let cur_ni = active_note_idx(s)
-    let cur_vm = if s.active_pane == 2 && s.split_pane { s.pane2.view_mode } else { s.pane1.view_mode }
+    let cur_vm = active_view_mode(s)
 
     let st_root = v.style(ui.Style { bg: .Some(p.base), animate: true })
     let st_topbar = v.style(ui.Style {
@@ -802,7 +891,6 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                         }
                     }
                 }
-                ph_chip_btn(mut v, s.home, "btn_sp", "split-horizontal", if s.split_pane { "2 Panes" } else { "Split" }, 13.0, if s.split_pane { p.lavender } else { p.overlay }, if s.split_pane { st_chip_sel } else { st_chip }, if s.split_pane { st_chip_txt_sel } else { st_chip_txt }, Msg.ToggleSplitPane)
             }
 
             v.row("tb_r", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
@@ -1032,11 +1120,9 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                     }
                 }
             } else {
-                v.row("panes_area", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
-                    draw_editor_pane(mut v, s, s.pane1, 1, s.focus == .Pane1, p)
-                    if s.split_pane {
-                        draw_editor_pane(mut v, s, s.pane2, 2, s.focus == .Pane2, p)
-                    }
+                let can_close = live_pane_ids(s).len() > 1
+                v.row("panes_area", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                    draw_split_tree(mut v, s, s.split_root, can_close, p)
                 }
             }
 
@@ -1141,14 +1227,13 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                     }
                     let pane_name = match s.focus {
                         .Sidebar => "SIDEBAR"
-                        .Pane1 => "PANE 1"
-                        .Pane2 => "PANE 2"
+                        .Editor => "PANE ${s.active_pane + 1}"
                         .Inspector => "INSPECTOR"
                     }
                     v.row("st_pane_w", ui.Box { w: .Hug, align: .Center, style: st_pill_lav }) { mut v =>
                         v.text("st_pane", pane_name, st_pill_lav)
                     }
-                    if s.focus == .Pane1 || s.focus == .Pane2 {
+                    if s.focus == .Editor {
                         v.row("st_ln_w", ui.Box { w: .Hug, align: .Center, style: st_pill_meta }) { mut v =>
                             v.text("st_ln", "Ln ${s.editor_line + 1}, Col ${s.editor_col + 1}", st_pill_meta)
                         }

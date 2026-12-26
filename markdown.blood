@@ -133,7 +133,7 @@ pub fn draw_rich_markdown(
     mut v: ui.View<Msg>,
     raw_body: str,
     note_idx: u64,
-    pane_id: u8,
+    pane_id: u64,
     query: str,
     inline_line: Option<u64>,
     allow_inline: bool,

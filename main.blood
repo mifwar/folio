@@ -33,15 +33,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         let keys = load_key_config(home)
         let init_theme = keys.theme.clone()
         let start_idx = find_note_by_title(vault.notes.view_of(), "Home") ?? 0
-        let second_idx = if start_idx + 1 < vault.notes.len() { start_idx + 1 } else { 0 }
         let app = App {
             vault: move vault,
             home: move home,
             keys: move keys,
-            pane1: EditorPane { tabs: [start_idx], active_tab: 0, view_mode: .Preview },
-            pane2: EditorPane { tabs: [second_idx], active_tab: 0, view_mode: .Preview },
-            split_pane: false,
-            active_pane: 1,
+            panes: [EditorPane { tabs: [start_idx], active_tab: 0, view_mode: .Preview }],
+            active_pane: 0,
+            split_nodes: [SplitNode.Leaf { pane_id: 0 }],
+            split_root: 0,
             dirty_notes: Set.new(),
             inline_edit_line: .None,
             editor_line: 0,
@@ -77,11 +76,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             ui.app.run("folio", 1320.0, 840.0, move app, draw, { mut s, move msg, mut cmds =>
                 match move msg {
                     Msg.SelectNote { idx } => {
-                        // Open in its own tab (or switch to existing tab), just like md.mifwar.com!
-                        if s.active_pane == 2 && s.split_pane {
-                            open_note_in_pane(mut s.pane2, idx, true)
-                        } else {
-                            open_note_in_pane(mut s.pane1, idx, true)
+                        let pid = active_pane_id(s)
+                        if pid < s.panes.len() {
+                            open_note_in_pane(mut s.panes[pid], idx, true)
                         }
                         s.inline_edit_line = .None
                         s.editor_line = 0
@@ -94,15 +91,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                     }
                     Msg.StartInlineEdit { pane, note_idx, line_idx } => {
                         s.active_pane = pane
-                        s.focus = if pane == 2 && s.split_pane { .Pane2 } else { .Pane1 }
+                        s.focus = .Editor
                         s.editor_line = line_idx
                         s.inline_edit_line = .Some(line_idx)
                         s.vim_insert = true
-                        cmds.focus(inline_field_id(pane, note_idx, line_idx))
+                        cmds.focus(inline_field_id(s, pane, note_idx, line_idx))
                     }
                     Msg.EnterInsert { after_new_line } => {
-                        if s.focus != .Pane1 && s.focus != .Pane2 {
-                            s.focus = if s.active_pane == 2 && s.split_pane { .Pane2 } else { .Pane1 }
+                        if s.focus != .Editor {
+                            s.focus = .Editor
                         }
                         let ni = active_note_idx(s)
                         if ni >= s.vault.notes.len() { return }
@@ -136,10 +133,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         if vm == .Preview {
                             s.inline_edit_line = .Some(s.editor_line)
                         }
-                        cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                        cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
                     }
                     Msg.InsertLineAbove => {
-                        if s.focus != .Pane1 && s.focus != .Pane2 { return }
+                        if s.focus != .Editor { return }
                         let ni = active_note_idx(s)
                         if ni >= s.vault.notes.len() { return }
                         push_undo(mut s, ni)
@@ -163,13 +160,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         if vm == .Preview {
                             s.inline_edit_line = .Some(s.editor_line)
                         }
-                        cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                        cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
                     }
                     Msg.DeleteChar => {
                         let cnt = if s.vim_count == 0 { 1u64 } else { s.vim_count }
                         s.vim_count = 0
                         s.vim_pending = ""
-                        if s.focus != .Pane1 && s.focus != .Pane2 { return }
+                        if s.focus != .Editor { return }
                         let ni = active_note_idx(s)
                         if ni >= s.vault.notes.len() { return }
                         let lines = split_lines_exact(s.vault.notes[ni].body)
@@ -197,7 +194,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                             // 0 without a preceding count: start of line (or d0 / c0)
                             let pend = s.vim_pending.clone()
                             s.vim_pending = ""
-                            if s.focus != .Pane1 && s.focus != .Pane2 { return }
+                            if s.focus != .Editor { return }
                             let ni = active_note_idx(s)
                             if ni >= s.vault.notes.len() { return }
                             if pend == "d" || pend == "c" {
@@ -221,7 +218,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                                     let pid = active_pane_id(s)
                                     let vm = active_view_mode(s)
                                     if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-                                    cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                                    cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
                                 } else {
                                     sync_cur_field(mut s)
                                 }
@@ -241,7 +238,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         let pend = s.vim_pending.clone()
                         s.vim_pending = ""
                         // h/l in Sidebar still cycle PARA folders!
-                        if s.focus != .Pane1 && s.focus != .Pane2 {
+                        if s.focus != .Editor {
                             if kind == 3 || kind == 4 {
                                 let delta: i64 = if kind == 3 { -1 } else { 1 }
                                 let folders = para_folders()
@@ -298,7 +295,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                                 s.editor_col = start_c
                                 sync_cur_field(mut s)
                                 if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-                                cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                                cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
                             } else {
                                 s.editor_col = clamp_normal_col(start_c, next_ln.len())
                                 sync_cur_field(mut s)
@@ -347,7 +344,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                             s.editor_col = n
                             sync_cur_field(mut s)
                             if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-                            cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                            cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
                         } else if kind == 8 {
                             // I: insert at first non-whitespace
                             let c: u64 = 0
@@ -356,14 +353,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                             s.editor_col = c
                             sync_cur_field(mut s)
                             if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-                            cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                            cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
                         } else if kind == 9 {
                             // a: append after cursor
                             s.vim_insert = true
                             if s.editor_col < n { s.editor_col += 1 }
                             sync_cur_field(mut s)
                             if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-                            cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                            cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
                         } else if kind == 10 || kind == 11 {
                             // D / C: delete from col to end of line
                             let lines = split_lines_exact(s.vault.notes[ni].body)
@@ -383,7 +380,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                                 s.editor_col = cut_at
                                 sync_cur_field(mut s)
                                 if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-                                cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                                cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
                             } else {
                                 s.editor_col = clamp_normal_col(cut_at, pre.len())
                                 sync_cur_field(mut s)
@@ -394,7 +391,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         if op == 'g' {
                             if s.vim_pending == "g" {
                                 s.vim_pending = ""
-                                if s.focus == .Pane1 || s.focus == .Pane2 {
+                                if s.focus == .Editor {
                                     s.editor_line = 0
                                 } else {
                                     let rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
@@ -411,7 +408,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                             }
                             return
                         }
-                        if s.focus != .Pane1 && s.focus != .Pane2 {
+                        if s.focus != .Editor {
                             s.vim_pending = ""
                             return
                         }
@@ -433,7 +430,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         let cnt = if s.vim_count == 0 { 1u64 } else { s.vim_count }
                         s.vim_count = 0
                         s.vim_pending = ""
-                        if s.focus != .Pane1 && s.focus != .Pane2 { return }
+                        if s.focus != .Editor { return }
                         let ni = active_note_idx(s)
                         if ni >= s.vault.notes.len() { return }
                         push_undo(mut s, ni)
@@ -507,44 +504,45 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         create_blank_note(mut s, pane)
                     }
                     Msg.SelectTab { pane, tab_idx } => {
-                        if pane == 2 && s.split_pane {
-                            s.active_pane = 2
-                            s.focus = .Pane2
-                            if tab_idx < s.pane2.tabs.len() { s.pane2.active_tab = tab_idx }
-                        } else {
-                            s.active_pane = 1
-                            s.focus = .Pane1
-                            if tab_idx < s.pane1.tabs.len() { s.pane1.active_tab = tab_idx }
+                        if pane < s.panes.len() {
+                            s.active_pane = pane
+                            s.focus = .Editor
+                            if tab_idx < s.panes[pane].tabs.len() { s.panes[pane].active_tab = tab_idx }
+                            sync_cur_field(mut s)
                         }
                     }
                     Msg.CloseTab { pane, tab_idx } => {
-                        let use_p2 = (pane == 2 || (pane == 0 && s.active_pane == 2)) && s.split_pane
-                        if use_p2 {
-                            let ti = if tab_idx == 999 { s.pane2.active_tab } else { tab_idx }
-                            close_tab_in_pane(mut s.pane2, ti)
-                        } else {
-                            let ti = if tab_idx == 999 { s.pane1.active_tab } else { tab_idx }
-                            close_tab_in_pane(mut s.pane1, ti)
+                        let pid = if pane == 999 || pane >= s.panes.len() { active_pane_id(s) } else { pane }
+                        if pid < s.panes.len() {
+                            if s.panes[pid].tabs.len() <= 1 && live_pane_ids(s).len() > 1 {
+                                close_pane_at(mut s, pid)
+                            } else {
+                                let ti = if tab_idx == 999 { s.panes[pid].active_tab } else { tab_idx }
+                                close_tab_in_pane(mut s.panes[pid], ti)
+                                sync_cur_field(mut s)
+                            }
                         }
                     }
                     Msg.CycleTab { delta } => {
-                        if s.active_pane == 2 && s.split_pane {
-                            let n = s.pane2.tabs.len().to_i64()
-                            if n > 1 { s.pane2.active_tab = (((s.pane2.active_tab.to_i64() + delta) % n + n) % n).to_u64() }
-                        } else {
-                            let n = s.pane1.tabs.len().to_i64()
-                            if n > 1 { s.pane1.active_tab = (((s.pane1.active_tab.to_i64() + delta) % n + n) % n).to_u64() }
+                        let pid = active_pane_id(s)
+                        if pid < s.panes.len() {
+                            let n = s.panes[pid].tabs.len().to_i64()
+                            if n > 1 {
+                                s.panes[pid].active_tab = (((s.panes[pid].active_tab.to_i64() + delta) % n + n) % n).to_u64()
+                                sync_cur_field(mut s)
+                            }
                         }
                     }
-                    Msg.ToggleSplitPane => {
-                        s.split_pane = !s.split_pane
-                        if s.split_pane {
-                            s.active_pane = 2
-                            s.focus = .Pane2
-                        } else {
-                            s.active_pane = 1
-                            if s.focus == .Pane2 { s.focus = .Pane1 }
-                        }
+                    Msg.SplitPane { pane, dir } => {
+                        let pid = if pane == 999 || pane >= s.panes.len() { active_pane_id(s) } else { pane }
+                        split_pane_at(mut s, pid, dir)
+                    }
+                    Msg.ClosePane { pane } => {
+                        let pid = if pane == 999 || pane >= s.panes.len() { active_pane_id(s) } else { pane }
+                        close_pane_at(mut s, pid)
+                    }
+                    Msg.ResizeSplit { node_idx, delta } => {
+                        resize_split_node(mut s, node_idx, delta)
                     }
                     Msg.ToggleFolder { folder } => {
                         if s.expanded.contains(folder) {
@@ -560,16 +558,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         if s.hist_pos > 0 {
                             s.hist_pos -= 1
                             let idx = s.history[s.hist_pos]
-                            if s.active_pane == 2 && s.split_pane { open_note_in_pane(mut s.pane2, idx, false) }
-                            else { open_note_in_pane(mut s.pane1, idx, false) }
+                            let pid = active_pane_id(s)
+                            if pid < s.panes.len() { open_note_in_pane(mut s.panes[pid], idx, false) }
                         }
                     }
                     Msg.NavForward => {
                         if s.hist_pos + 1 < s.history.len() {
                             s.hist_pos += 1
                             let idx = s.history[s.hist_pos]
-                            if s.active_pane == 2 && s.split_pane { open_note_in_pane(mut s.pane2, idx, false) }
-                            else { open_note_in_pane(mut s.pane1, idx, false) }
+                            let pid = active_pane_id(s)
+                            if pid < s.panes.len() { open_note_in_pane(mut s.panes[pid], idx, false) }
                         }
                     }
                     Msg.StepCurrentPane { delta } => {
@@ -578,7 +576,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         let pend = s.vim_pending.clone()
                         s.vim_pending = ""
                         let step = delta * cnt.to_i64()
-                        if s.focus == .Pane1 || s.focus == .Pane2 {
+                        if s.focus == .Editor {
                             let ni = active_note_idx(s)
                             let lines = split_lines_exact(s.vault.notes[ni].body)
                             let total = lines.len()
@@ -597,7 +595,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                                 let pid = active_pane_id(s)
                                 let vm = active_view_mode(s)
                                 if vm == .Preview { s.inline_edit_line = .Some(clamped) }
-                                cmds.focus(editor_field_id(pid, vm, ni, clamped))
+                                cmds.focus(editor_field_id(s, pid, vm, ni, clamped))
                             }
                             return
                         }
@@ -623,7 +621,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         s.vim_count = 0
                         let pend = s.vim_pending.clone()
                         s.vim_pending = ""
-                        if s.focus == .Pane1 || s.focus == .Pane2 {
+                        if s.focus == .Editor {
                             let ni = active_note_idx(s)
                             let lines = split_lines_exact(s.vault.notes[ni].body)
                             let total = lines.len()
@@ -659,7 +657,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                             handle_ex_command(mut s, raw_cmd, mut cmds)
                             return
                         }
-                        if s.focus == .Pane1 || s.focus == .Pane2 {
+                        if s.focus == .Editor {
                             let ni = active_note_idx(s)
                             if ni >= s.vault.notes.len() { return }
                             let pid = active_pane_id(s)
@@ -693,14 +691,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                                 s.vim_insert = true
                                 sync_cur_field(mut s)
                                 if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-                                cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                                cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
                             } else {
                                 let cnt = note_line_count(s, ni)
                                 if cnt > 0 && s.editor_line >= cnt { s.editor_line = cnt - 1 }
                                 s.vim_insert = true
                                 sync_cur_field(mut s)
                                 if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-                                cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+                                cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
                             }
                             return
                         }
@@ -719,7 +717,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                                     return
                                 }
                             }
-                            s.focus = if s.active_pane == 2 && s.split_pane { .Pane2 } else { .Pane1 }
+                            s.focus = .Editor
                         } else if s.focus == .Inspector {
                             let cur = active_note_idx(s)
                             if cur >= s.vault.notes.len() { return }
@@ -728,14 +726,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                             if s.insp_sel < bl_count {
                                 let target_idx = note.backlinks[s.insp_sel]
                                 push_history(mut s, target_idx)
-                                s.focus = .Pane1
+                                s.focus = .Editor
                             } else {
                                 let li = s.insp_sel - bl_count
                                 if li < note.links.len() {
                                     let target = note.links.get_cloned(li) ?? ""
                                     if find_note_by_title(s.vault.notes.view_of(), target) is .Some(idx) {
                                         push_history(mut s, idx)
-                                        s.focus = .Pane1
+                                        s.focus = .Editor
                                         s.status = "jumped to [[$target]]"
                                     }
                                 }
@@ -746,23 +744,21 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         s.vim_insert = false
                         s.inline_edit_line = .None
                         cmds.focus(ui.Id.none())
-                        s.focus = step_pane_focus(s, -1)
-                        if s.focus == .Pane1 { s.active_pane = 1; sync_cur_field(mut s) }
-                        else if s.focus == .Pane2 { s.active_pane = 2; sync_cur_field(mut s) }
+                        step_focus_rex(mut s, -1)
                     }
                     Msg.FocusPaneRight => {
                         s.vim_insert = false
                         s.inline_edit_line = .None
                         cmds.focus(ui.Id.none())
-                        s.focus = step_pane_focus(s, 1)
-                        if s.focus == .Pane1 { s.active_pane = 1; sync_cur_field(mut s) }
-                        else if s.focus == .Pane2 { s.active_pane = 2; sync_cur_field(mut s) }
+                        step_focus_rex(mut s, 1)
                     }
-                    Msg.SetFocusPane { pane } => {
-                        s.vim_insert = false
-                        s.focus = pane
-                        if pane == .Pane1 { s.active_pane = 1 }
-                        else if pane == .Pane2 { s.active_pane = 2 }
+                    Msg.FocusEditorPane { pane } => {
+                        if pane < s.panes.len() {
+                            s.vim_insert = false
+                            s.focus = .Editor
+                            s.active_pane = pane
+                            sync_cur_field(mut s)
+                        }
                     }
                     Msg.EditActiveField { note_idx, line_idx, change } => {
                         if note_idx >= s.vault.notes.len() { return }
@@ -855,7 +851,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                     }
                     Msg.ToggleZoom => {
                         s.zoomed = !s.zoomed
-                        if s.zoomed { s.focus = .Pane1; s.active_pane = 1 }
+                        if s.zoomed { s.focus = .Editor }
                     }
                     Msg.SetQuery { text } => {
                         s.query = move text
@@ -916,9 +912,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                     }
                     Msg.JumpTitle { title } => {
                         if find_note_by_title(s.vault.notes.view_of(), title) is .Some(idx) {
-                            if s.active_pane == 2 && s.split_pane { open_note_in_pane(mut s.pane2, idx, true) }
-                            else { open_note_in_pane(mut s.pane1, idx, true) }
+                            let pid = active_pane_id(s)
+                            if pid < s.panes.len() { open_note_in_pane(mut s.panes[pid], idx, true) }
                             s.inline_edit_line = .None
+                            sync_cur_field(mut s)
                             s.status = "opened [[$title]]"
                         } else {
                             s.status = "not found: [[$title]]"
@@ -933,18 +930,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         s.status = "colorscheme: ${theme_display_name(s.theme)}"
                     }
                     Msg.SetViewMode { mode } => {
-                        if s.active_pane == 2 && s.split_pane { s.pane2.view_mode = mode }
-                        else { s.pane1.view_mode = mode }
+                        let pid = active_pane_id(s)
+                        if pid < s.panes.len() { s.panes[pid].view_mode = mode }
                     }
                     Msg.CycleViewMode => {
-                        if s.active_pane == 2 && s.split_pane {
-                            s.pane2.view_mode = match s.pane2.view_mode {
-                                .Preview => .Split
-                                .Split => .Edit
-                                .Edit => .Preview
-                            }
-                        } else {
-                            s.pane1.view_mode = match s.pane1.view_mode {
+                        let pid = active_pane_id(s)
+                        if pid < s.panes.len() {
+                            s.panes[pid].view_mode = match s.panes[pid].view_mode {
                                 .Preview => .Split
                                 .Split => .Edit
                                 .Edit => .Preview
@@ -954,12 +946,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                     Msg.ToggleSidebar => {
                         s.zoomed = false
                         s.show_sidebar = !s.show_sidebar
-                        if !s.show_sidebar && s.focus == .Sidebar { s.focus = .Pane1 }
+                        if !s.show_sidebar && s.focus == .Sidebar { s.focus = .Editor }
                     }
                     Msg.ToggleInspector => {
                         s.zoomed = false
                         s.show_inspector = !s.show_inspector
-                        if !s.show_inspector && s.focus == .Inspector { s.focus = .Pane1 }
+                        if !s.show_inspector && s.focus == .Inspector { s.focus = .Editor }
                     }
                     Msg.OpenExternal => {
                         let ni = active_note_idx(s)

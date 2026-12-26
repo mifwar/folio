@@ -55,7 +55,7 @@ pub fn apply_line_range_op(
         let pid = active_pane_id(s)
         let vm = active_view_mode(s)
         if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-        cmds.focus(editor_field_id(pid, vm, ni, s.editor_line))
+        cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
         s.status = "change ${yanked.len()} line(s)"
     } else {
         sync_cur_field(mut s)
@@ -83,7 +83,7 @@ pub fn save_active_note(mut s: App) -> bool needs { std.sys.Fs } {
     ok
 }
 
-pub fn create_blank_note(mut s: App, pane: u8) {
+pub fn create_blank_note(mut s: App, pane: u64) {
     let num: u64 = 1
     while find_note_by_title(s.vault.notes.view_of(), "Untitled $num").is_some() {
         num += 1
@@ -103,19 +103,13 @@ pub fn create_blank_note(mut s: App, pane: u8) {
         backlinks: [],
     })
     let _ = s.dirty_notes.insert(new_idx)
-    let use_p2 = (pane == 2 || (pane == 0 && s.active_pane == 2)) && s.split_pane
-    if use_p2 {
-        s.pane2.tabs.push(new_idx)
-        s.pane2.active_tab = s.pane2.tabs.len() - 1
-        s.pane2.view_mode = .Split
-        s.active_pane = 2
-        s.focus = .Pane2
-    } else {
-        s.pane1.tabs.push(new_idx)
-        s.pane1.active_tab = s.pane1.tabs.len() - 1
-        s.pane1.view_mode = .Split
-        s.active_pane = 1
-        s.focus = .Pane1
+    let target = if pane == 999 || pane >= s.panes.len() { active_pane_id(s) } else { pane }
+    if target < s.panes.len() {
+        s.panes[target].tabs.push(new_idx)
+        s.panes[target].active_tab = s.panes[target].tabs.len() - 1
+        s.panes[target].view_mode = .Split
+        s.active_pane = target
+        s.focus = .Editor
     }
     s.inline_edit_line = .None
     s.editor_line = 0
@@ -147,20 +141,24 @@ pub fn handle_ex_command(
     } else if raw_cmd == "q!" {
         cmds.quit()
     } else if raw_cmd == "q" {
-        let p_tabs = if s.active_pane == 2 && s.split_pane { s.pane2.tabs.len() } else { s.pane1.tabs.len() }
+        let pid = active_pane_id(s)
+        let p_tabs = if pid < s.panes.len() { s.panes[pid].tabs.len() } else { 0 }
         if p_tabs > 1 {
-            if s.active_pane == 2 && s.split_pane { close_tab_in_pane(mut s.pane2, s.pane2.active_tab) }
-            else { close_tab_in_pane(mut s.pane1, s.pane1.active_tab) }
+            close_tab_in_pane(mut s.panes[pid], s.panes[pid].active_tab)
+        } else if live_pane_ids(s).len() > 1 {
+            close_pane_at(mut s, pid)
         } else {
             cmds.quit()
         }
     } else if raw_cmd == "wq" || raw_cmd == "x" {
         let _ = save_active_note(mut s)
-        let p_tabs = if s.active_pane == 2 && s.split_pane { s.pane2.tabs.len() } else { s.pane1.tabs.len() }
+        let pid = active_pane_id(s)
+        let p_tabs = if pid < s.panes.len() { s.panes[pid].tabs.len() } else { 0 }
         if p_tabs > 1 {
-            if s.active_pane == 2 && s.split_pane { close_tab_in_pane(mut s.pane2, s.pane2.active_tab) }
-            else { close_tab_in_pane(mut s.pane1, s.pane1.active_tab) }
+            close_tab_in_pane(mut s.panes[pid], s.panes[pid].active_tab)
             s.status = "written & closed tab"
+        } else if live_pane_ids(s).len() > 1 {
+            close_pane_at(mut s, pid)
         } else {
             cmds.quit()
         }
@@ -170,15 +168,18 @@ pub fn handle_ex_command(
         s.theme = s.keys.theme.clone()
         s.status = "reloaded vault & config"
     } else if raw_cmd == "vsp" || raw_cmd == "vs" {
-        s.split_pane = !s.split_pane
-        if s.split_pane { s.active_pane = 2; s.focus = .Pane2 }
-        else { s.active_pane = 1; if s.focus == .Pane2 { s.focus = .Pane1 } }
+        split_pane_at(mut s, active_pane_id(s), .Horizontal)
+    } else if raw_cmd == "hsp" || raw_cmd == "hs" {
+        split_pane_at(mut s, active_pane_id(s), .Vertical)
     } else if raw_cmd == "sp" || raw_cmd == "split" {
-        if s.active_pane == 2 && s.split_pane { s.pane2.view_mode = .Split } else { s.pane1.view_mode = .Split }
+        let pid = active_pane_id(s)
+        if pid < s.panes.len() { s.panes[pid].view_mode = .Split }
     } else if raw_cmd == "edit" {
-        if s.active_pane == 2 && s.split_pane { s.pane2.view_mode = .Edit } else { s.pane1.view_mode = .Edit }
+        let pid = active_pane_id(s)
+        if pid < s.panes.len() { s.panes[pid].view_mode = .Edit }
     } else if raw_cmd == "prev" || raw_cmd == "preview" {
-        if s.active_pane == 2 && s.split_pane { s.pane2.view_mode = .Preview } else { s.pane1.view_mode = .Preview }
+        let pid = active_pane_id(s)
+        if pid < s.panes.len() { s.panes[pid].view_mode = .Preview }
     } else if raw_cmd == "theme" || raw_cmd == "cs" || raw_cmd == "colorscheme" {
         s.theme = next_theme_name(s.theme)
         s.status = "colorscheme: ${theme_display_name(s.theme)}"
@@ -202,13 +203,13 @@ pub fn handle_ex_command(
         open_path_external(s.keys.path)
         s.status = "opened ${s.keys.path}"
     } else if raw_cmd == "new" || raw_cmd == "enew" || raw_cmd == "tabe" {
-        create_blank_note(mut s, 0)
+        create_blank_note(mut s, 999)
     } else if parse_line_num(raw_cmd) is .Some(n) {
         let cnt = note_line_count(s, active_note_idx(s))
         if cnt > 0 {
             let target = if n == 0 { 0u64 } else if n - 1 >= cnt { cnt - 1 } else { n - 1 }
             s.editor_line = target
-            s.focus = if s.active_pane == 2 && s.split_pane { .Pane2 } else { .Pane1 }
+            s.focus = .Editor
             sync_cur_field(mut s)
             s.status = "line ${target + 1}"
         }
