@@ -69,6 +69,20 @@ pub enum Msg {
     ToggleInspector
     OpenExternal
     OpenKeyConfig
+    ToggleGraph
+    ToggleGraphOrphans
+    GraphZoom { factor: f32 }
+    GraphReset
+    GraphPan { dx: f32, dy: f32 }
+    OpenFromGraph { idx: u64 }
+    ToggleBookmarks
+    CollapseAllFolders
+    OpenDailyNote
+    CreateZkNote
+    OpenHomepage
+    CloseOtherTabs
+    PromptRename
+    JumpHeading { line_idx: u64 }
     Reload
     Quit
 }
@@ -77,6 +91,10 @@ pub struct App {
     pub vault: Vault
     pub home: str
     pub keys: KeyConfig
+    pub bookmarks: Vec<str>
+    pub show_bookmarks: bool
+    pub show_graph: bool
+    pub graph: GraphState
     pub panes: Vec<EditorPane>
     pub active_pane: u64
     pub split_nodes: Vec<SplitNode>

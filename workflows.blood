@@ -1,0 +1,189 @@
+namespace folio
+
+priv fn run_date_cmd(fmt: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("date")
+    cmd.args.push("+$fmt")
+    let out: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run(cmd)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.sys.Nonzero { .. } => .None
+    }
+    match move out {
+        .Some(o) => o.stdout.trim().clone()
+        .None => "2026-01-01"
+    }
+}
+
+pub fn clipboard_copy(text: str) needs { std.sys.Process } {
+    // Sync Vim yank/delete with macOS system clipboard (`set clipboard=unnamed`)
+    let cmd = std.sys.command("sh")
+    cmd.args.push("-c")
+    cmd.args.push("printf '%s' \"$1\" | pbcopy")
+    cmd.args.push("--")
+    cmd.args.push(text.clone())
+    let _: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run(cmd)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.sys.Nonzero { .. } => .None
+    }
+}
+
+pub fn clipboard_paste() -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("pbpaste")
+    let out: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run(cmd)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.sys.Nonzero { .. } => .None
+    }
+    match move out {
+        .Some(o) => .Some(o.stdout)
+        .None => .None
+    }
+}
+
+pub fn open_daily_note(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+    let today = run_date_cmd("%Y-%m-%d")
+    let rel = "02 Areas/Tasks/Daily/$today.md"
+    let abs = "${s.vault.root}/$rel"
+
+    // Check if today's daily note already exists in vault
+    for i in 0..s.vault.notes.len() {
+        if s.vault.notes[i].rel_path == rel || s.vault.notes[i].title == today {
+            let pid = active_pane_id(s)
+            if pid < s.panes.len() { open_note_in_pane(mut s.panes[pid], i, true) }
+            s.show_graph = false
+            s.focus = .Editor
+            s.editor_line = 0
+            sync_cur_field(mut s)
+            s.status = "opened daily note $today"
+            return
+        }
+    }
+
+    // Load Templates/Daily Notes.md and substitute <% tp.date.now("YYYY-MM-DD") %>
+    let tpl_path = "${s.vault.root}/Templates/Daily Notes.md"
+    let raw_tpl: Option<str> = try {
+        .Some(std.sys.Fs.read_text(tpl_path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+    let body = match move raw_tpl {
+        .Some(t) => t.replace("<% tp.date.now(\"YYYY-MM-DD\") %>", today)
+        .None => "---\ndate: $today\n---\n\n# $today\n\n- [ ] \n"
+    }
+
+    let _ = try {
+        std.sys.Fs.make_dir_all("${s.vault.root}/02 Areas/Tasks/Daily")?
+        std.sys.write_text(abs.clone(), body.clone())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+
+    let new_idx = s.vault.notes.len()
+    s.vault.notes.push(Note {
+        rel_path: move rel,
+        abs_path: move abs,
+        title: today.clone(),
+        folder: "02 Areas",
+        body: move body,
+        links: [],
+        tags: [],
+        backlinks: [],
+    })
+    let pid = active_pane_id(s)
+    if pid < s.panes.len() {
+        open_note_in_pane(mut s.panes[pid], new_idx, true)
+        s.panes[pid].view_mode = .Split
+    }
+    s.show_graph = false
+    s.focus = .Editor
+    s.editor_line = 0
+    sync_cur_field(mut s)
+    s.status = "created daily note $today"
+}
+
+pub fn create_zk_note(mut s: App) needs { std.sys.Fs, std.sys.Process } {
+    let stamp = run_date_cmd("%Y-%m-%d_%H-%M")
+    let rel = "00 Quick Notes/$stamp.md"
+    let abs = "${s.vault.root}/$rel"
+    let body = "# $stamp\n\n"
+    let new_idx = s.vault.notes.len()
+    s.vault.notes.push(Note {
+        rel_path: move rel,
+        abs_path: move abs,
+        title: stamp.clone(),
+        folder: "00 Quick Notes",
+        body: move body,
+        links: [],
+        tags: [],
+        backlinks: [],
+    })
+    let _ = s.dirty_notes.insert(new_idx)
+    let pid = active_pane_id(s)
+    if pid < s.panes.len() {
+        open_note_in_pane(mut s.panes[pid], new_idx, true)
+        s.panes[pid].view_mode = .Split
+    }
+    s.show_graph = false
+    s.focus = .Editor
+    s.editor_line = 0
+    sync_cur_field(mut s)
+    s.status = "created ZK note $stamp (⌘S or :w to save)"
+}
+
+pub fn open_homepage(mut s: App) {
+    if find_note_by_title(s.vault.notes.view_of(), "Home") is .Some(idx) {
+        let pid = active_pane_id(s)
+        if pid < s.panes.len() { open_note_in_pane(mut s.panes[pid], idx, true) }
+        s.show_graph = false
+        s.focus = .Editor
+        s.editor_line = 0
+        sync_cur_field(mut s)
+        s.status = "opened Home"
+    }
+}
+
+pub fn close_other_tabs(mut s: App) {
+    let pid = active_pane_id(s)
+    if pid >= s.panes.len() { return }
+    let cur_ni = pane_note_idx(s.panes[pid])
+    s.panes[pid].tabs = [cur_ni]
+    s.panes[pid].active_tab = 0
+    s.status = "closed other tabs"
+}
+
+pub fn rename_active_note(mut s: App, new_title_raw: str) needs { std.sys.Fs } {
+    let new_title = new_title_raw.trim()
+    if new_title.is_empty() { return }
+    let ni = active_note_idx(s)
+    if ni >= s.vault.notes.len() { return }
+    let old_abs = s.vault.notes[ni].abs_path.clone()
+    let old_rel = s.vault.notes[ni].rel_path.clone()
+    let dir = dir_of_rel(old_rel)
+    let new_rel = if dir.is_empty() { "$new_title.md" } else { "$dir/$new_title.md" }
+    let new_abs = "${s.vault.root}/$new_rel"
+    let body = s.vault.notes[ni].body.clone()
+    let ok = try {
+        std.sys.write_text(new_abs.clone(), body)?
+        if old_abs != new_abs {
+            let _ = try std.sys.Fs.remove(old_abs)
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if ok {
+        s.vault.notes[ni].title = new_title.clone()
+        s.vault.notes[ni].rel_path = move new_rel
+        s.vault.notes[ni].abs_path = move new_abs
+        let _ = s.dirty_notes.remove(ni)
+        s.status = "renamed to $new_title"
+    } else {
+        s.status = "rename failed"
+    }
+}
