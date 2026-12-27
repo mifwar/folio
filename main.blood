@@ -35,7 +35,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         let bookmarks = load_bookmarks(vault.root)
         let app = new_app(move vault, move home, move keys, move bookmarks, "indexed in ${elapsed_ms}ms")
 
-        provide { ui.WindowHost, Updates, Pictures } {
+        provide { ui.WindowHost, Updates, Pictures, Motion } {
             // `ui.app.run` exits without a word when the window closes; asking lets Quit save first.
             let win = ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1320.0, h: 840.0 }, close: .Ask } }
             let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -48,6 +48,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                     sh.on_close(Msg.Quit)
                     sh.on_quit(Msg.Quit)
                     sh.every("watch", std.time.seconds(3), Msg.Watch)
+                    if s.show_graph && s.graph.moving { sh.every("graph", std.time.millis(16), Msg.GraphTick) }
                     if has_autosave_work(s) { sh.every("autosave", std.time.seconds(2), Msg.AutoSave) }
                 },
                 { _w, s, mut v => draw(s, mut v) },
@@ -60,6 +61,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                     if msg is .GraphHover { note } {
                         // Same: looking around must not disturb what is open beside the graph.
                         s.graph_hover = note
+                        return
+                    }
+                    if msg is .GraphTick {
+                        step_graph(mut s.graph, Motion.reduced() != 0u32)
                         return
                     }
                     let pid = active_pane_id(s)
@@ -838,24 +843,29 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             s.graph.pan_y = 0.0
         }
         Msg.GraphHover { note } => { s.graph_hover = note }
-        Msg.GraphPress { x, y } => {
+        // Handled before this, like GraphHover from the mouse.
+        Msg.GraphTick => {}
+        Msg.GraphPress { x, y, note, at } => {
             s.graph_press = .Some((x, y))
-            s.drag_base = (s.graph.pan_x, s.graph.pan_y)
+            grab_dot(mut s.graph, note)
+            // A dot is held where it was pressed, not by its middle.
+            s.drag_base = if s.graph.grab is .Some(i) { (s.graph.nodes[i].x - at.0, s.graph.nodes[i].y - at.1) } else { (s.graph.pan_x, s.graph.pan_y) }
         }
-        Msg.GraphPan { x, y } => {
-            if s.graph_press is .Some(at) {
-                s.graph.pan_x = s.drag_base.0 + x - at.0
-                s.graph.pan_y = s.drag_base.1 + y - at.1
+        Msg.GraphDrag { x, y, at } => {
+            let .Some(from) = s.graph_press else { return }
+            if s.graph.grab is .Some(i) {
+                s.graph.nodes[i].x = s.drag_base.0 + at.0
+                s.graph.nodes[i].y = s.drag_base.1 + at.1
+                s.graph.moving = true
+            } else {
+                s.graph.pan_x = s.drag_base.0 + x - from.0
+                s.graph.pan_y = s.drag_base.1 + y - from.1
             }
         }
         Msg.GraphRelease { note } => {
             s.graph_press = .None
-            if note is .Some(idx) {
-                // A click that shook a little still moved the graph.
-                s.graph.pan_x = s.drag_base.0
-                s.graph.pan_y = s.drag_base.1
-                cmds.send(Msg.OpenFromGraph { idx: idx })
-            }
+            s.graph.grab = .None
+            if note is .Some(idx) { cmds.send(Msg.OpenFromGraph { idx: idx }) }
         }
         Msg.OpenFromGraph { idx } => {
             if idx >= s.vault.notes.len() { return }

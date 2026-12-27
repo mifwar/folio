@@ -1,5 +1,10 @@
 namespace folio
 
+pub extern service Motion {
+    /// Not 0 when Reduce Motion is on in System Settings.
+    fn reduced() -> u32 = "folio_reduce_motion"
+}
+
 @derive(Copy)
 pub struct GraphNode {
     pub note_idx: u64
@@ -7,6 +12,9 @@ pub struct GraphNode {
     pub y: f32
     pub degree: u64
     pub color: ui.Color
+    /// Speed while the springs move it.
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
 }
 
 pub struct GraphState {
@@ -16,6 +24,14 @@ pub struct GraphState {
     pub zoom: f32
     pub pan_x: f32
     pub pan_y: f32
+    /// What the view fits: left, right, top, bottom. Kept while dots move, or the view would move too.
+    pub bounds: (f32, f32, f32, f32)
+    /// Place of each dot in the layout as built; the springs bring it back there.
+    pub home: Vec<(f32, f32)>
+    /// The dot held by the mouse.
+    pub grab: Option<u64>
+    /// The springs have not come to rest yet.
+    pub moving: bool
 }
 
 priv fn graph_node_color(note: Note, p: Palette) -> ui.Color {
@@ -138,6 +154,9 @@ pub fn compute_graph(notes: [Note], show_orphans: bool, p: Palette) -> GraphStat
         }
     }
 
+    let home: Vec<(f32, f32)> = []
+    for nd in g_nodes { home.push((nd.x, nd.y)) }
+    let bounds = graph_bounds(g_nodes)
     GraphState {
         nodes: move g_nodes,
         edges: move g_edges,
@@ -145,15 +164,68 @@ pub fn compute_graph(notes: [Note], show_orphans: bool, p: Palette) -> GraphStat
         zoom: 1.0,
         pan_x: 0.0,
         pan_y: 0.0,
+        bounds: bounds,
+        home: move home,
+        grab: .None,
+        moving: false,
+    }
+}
+
+/// Takes hold of a note's dot, or of the background when it has none.
+pub fn grab_dot(mut g: GraphState, note: Option<u64>) {
+    g.grab = .None
+    let .Some(idx) = note else { return }
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].note_idx == idx {
+            g.grab = .Some(i)
+            g.nodes[i].vx = 0.0
+            g.nodes[i].vy = 0.0
+            return
+        }
+    }
+}
+
+/// One frame of the springs. Each dot hangs on two: a soft one to its own place, a stronger one to
+/// where its linked dots have gone on average. `calm` (Reduce Motion) takes out the swing.
+// ponytail: dots do not make room for a passing one; add a push between near dots if that is missed.
+pub fn step_graph(mut g: GraphState, calm: bool) {
+    let n = g.nodes.len()
+    // How far each dot is from its place, and the sum of that over its linked dots.
+    let off: Vec<(f32, f32)> = []
+    for i in 0..n { off.push((g.nodes[i].x - g.home[i].0, g.nodes[i].y - g.home[i].1)) }
+    let sum = Vec.filled<(f32, f32)>(n, (0.0, 0.0))
+    for (a, b) in g.edges {
+        sum[a] = (sum[a].0 + off[b].0, sum[a].1 + off[b].1)
+        sum[b] = (sum[b].0 + off[a].0, sum[b].1 + off[a].1)
+    }
+    g.moving = g.grab is .Some(_)
+    for i in 0..n {
+        if g.grab == .Some(i) { continue }
+        let nd = g.nodes[i]
+        let links = std.num.max(nd.degree, 1).to_f32()
+        let ax = (sum[i].0 / links - off[i].0) * 0.04 - off[i].0 * 0.012
+        let ay = (sum[i].1 / links - off[i].1) * 0.04 - off[i].1 * 0.012
+        nd.vx = if calm { ax * 6.0 } else { (nd.vx + ax) * 0.88 }
+        nd.vy = if calm { ay * 6.0 } else { (nd.vy + ay) * 0.88 }
+        nd.x += nd.vx
+        nd.y += nd.vy
+        if nd.vx.abs() + nd.vy.abs() > 0.05 || off[i].0.abs() + off[i].1.abs() > 0.5 { g.moving = true }
+        g.nodes[i] = nd
+    }
+    if g.moving { return }
+    for i in 0..n {
+        g.nodes[i].x = g.home[i].0
+        g.nodes[i].y = g.home[i].1
+        g.nodes[i].vx = 0.0
+        g.nodes[i].vy = 0.0
     }
 }
 
 /// One canvas draws at most this many strokes; the rest would silently vanish.
 const CANVAS_STROKES: u64 = 256
 
-/// Scale and centre that fit every node into `w` x `h`.
-priv fn fit_graph(nodes: Vec<GraphNode>, w: f32, h: f32) -> (f32, f32, f32) {
-    if nodes.len() == 0 { return (1.0, 0.0, 0.0) }
+pub fn graph_bounds(nodes: Vec<GraphNode>) -> (f32, f32, f32, f32) {
+    if nodes.len() == 0 { return (0.0, 0.0, 0.0, 0.0) }
     let (x0, x1, y0, y1) = (nodes[0].x, nodes[0].x, nodes[0].y, nodes[0].y)
     for n in nodes {
         x0 = std.num.min(x0, n.x)
@@ -161,6 +233,12 @@ priv fn fit_graph(nodes: Vec<GraphNode>, w: f32, h: f32) -> (f32, f32, f32) {
         y0 = std.num.min(y0, n.y)
         y1 = std.num.max(y1, n.y)
     }
+    (x0, x1, y0, y1)
+}
+
+/// Scale and centre that fit `bounds` into `w` x `h`.
+priv fn fit_graph(bounds: (f32, f32, f32, f32), w: f32, h: f32) -> (f32, f32, f32) {
+    let (x0, x1, y0, y1) = bounds
     let k = std.num.min((w - 60.0) / (x1 - x0 + 1.0), (h - 60.0) / (y1 - y0 + 1.0))
     (if k > 2.5 { 2.5 } else if k < 0.1 { 0.1 } else { k }, (x0 + x1) * 0.5, (y0 + y1) * 0.5)
 }
@@ -210,10 +288,41 @@ test "titles go to the best linked dots and never overlap" {
 test "the graph fits its box and is centred" {
     let nd = GraphNode { note_idx: 0, x: -600.0, y: 0.0, degree: 1, color: ui.Color.clear() }
     let far = GraphNode { note_idx: 1, x: 1000.0, y: 400.0, degree: 1, color: ui.Color.clear() }
-    let (k, mx, my) = fit_graph([nd, far], 860.0, 660.0)
+    let (k, mx, my) = fit_graph(graph_bounds([nd, far]), 860.0, 660.0)
     assert(mx == 200.0 && my == 200.0)
     assert((1000.0 - mx) * k <= 400.0 && k > 0.45)
     assert(node_at([nd, far], 995.0, 402.0, 10.0) == .Some(1u64) && node_at([nd, far], 0.0, 0.0, 10.0) == .None)
+}
+
+test "a pulled dot takes its neighbours along, and all come back to a stop" {
+    // A hub with 200 links, one of which has a link of its own; the last dot is not linked.
+    let nodes: Vec<GraphNode> = []
+    let home: Vec<(f32, f32)> = []
+    let edges: Vec<(u64, u64)> = [(1, 201)]
+    for i in 0..203u64 {
+        nodes.push(GraphNode { note_idx: i + 10, x: i.to_f32(), y: 0.0, degree: if i == 0 { 200 } else if i == 1 { 2 } else if i == 202 { 0 } else { 1 }, color: ui.Color.clear() })
+        home.push((i.to_f32(), 0.0))
+        if i > 0 && i < 201 { edges.push((0, i)) }
+    }
+    for calm in [false, true] {
+        let g = GraphState {
+            nodes: nodes.clone(), edges: edges.clone(), show_orphans: false, zoom: 1.0, pan_x: 0.0, pan_y: 0.0,
+            bounds: graph_bounds(nodes), home: home.clone(), grab: .None, moving: false,
+        }
+        grab_dot(mut g, .Some(10))
+        assert(g.grab == .Some(0u64))
+        g.nodes[0].y = 300.0
+        for _ in 0..120 { step_graph(mut g, calm) }
+        assert(g.nodes[0].y == 300.0 && g.moving)
+        assert(g.nodes[2].y > 200.0 && g.nodes[201].y > 100.0 && g.nodes[201].y < g.nodes[2].y && g.nodes[202].y == 0.0)
+        g.grab = .None
+        let steps: u64 = 0
+        let under: f32 = 0.0
+        while steps < 1000 && (steps == 0 || g.moving) { step_graph(mut g, calm); steps += 1; under = std.num.min(under, g.nodes[0].y) }
+        // At most 2.5 seconds, with a swing past the end only when not calm.
+        assert(steps < 150 && (under < -1.0) == !calm)
+        for i in 0..nodes.len() { assert(g.nodes[i].x == nodes[i].x && g.nodes[i].y == 0.0) }
+    }
 }
 
 pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette, all_w: f32, all_h: f32) {
@@ -266,7 +375,7 @@ pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette, all_w: f32, all_
     v.col("graph_view", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
         v.row("gv_hdr", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
             v.row("gv_hl", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                v.text("gv_cnt", "${g.nodes.len()} nodes · ${g.edges.len()} links · click a dot to open it · drag to move · scroll to zoom", st_meta)
+                v.text("gv_cnt", "${g.nodes.len()} nodes · ${g.edges.len()} links · click a dot to open it · drag to pull a dot or move the view · scroll to zoom", st_meta)
             }
             v.row("gv_hr", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 v.button_styled("gv_orph", if g.show_orphans { "Orphans: On" } else { "Orphans: Off" }, if g.show_orphans { st_btn_on } else { st_btn }, Msg.ToggleGraphOrphans)
@@ -279,7 +388,7 @@ pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette, all_w: f32, all_
         v.row("gv_body", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
             let nodes = g.nodes.clone()
             let edges = g.edges.clone()
-            let (fit, mx, my) = fit_graph(nodes, w, h)
+            let (fit, mx, my) = fit_graph(g.bounds, w, h)
             let zoom = g.zoom * fit
             let cx = w * 0.5 + g.pan_x - mx * zoom
             let cy = h * 0.5 + g.pan_y - my * zoom
@@ -354,11 +463,12 @@ pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette, all_w: f32, all_
                 }
             }
             v.on_input { move e =>
-                let hit = node_at(nodes, (e.x - cx) / zoom, (e.y - cy) / zoom, 14.0 / zoom)
+                let at = ((e.x - cx) / zoom, (e.y - cy) / zoom)
+                let hit = node_at(nodes, at.0, at.1, 14.0 / zoom)
                 match e.kind {
-                    .Down { button, clicks: _ } => if button == .Left { .Send(Msg.GraphPress { x: e.x, y: e.y }) } else { .Pass }
+                    .Down { button, clicks: _ } => if button == .Left { .Send(Msg.GraphPress { x: e.x, y: e.y, note: hit, at: at }) } else { .Pass }
                     .Move => {
-                        if s.graph_press is .Some(_) { return .Send(Msg.GraphPan { x: e.x, y: e.y }) }
+                        if s.graph_press is .Some(_) { return .Send(Msg.GraphDrag { x: e.x, y: e.y, at: at }) }
                         if hit != hover { .Send(Msg.GraphHover { note: hit }) } else { .Pass }
                     }
                     .Up { button: _ } => {

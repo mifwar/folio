@@ -44,7 +44,7 @@ Click anywhere in a note and type. Only the line you are on shows its Markdown; 
 | New tab / close tab | `⌘T` / `⌘W` |
 | Add a picture | drop it on a line of the note, or copy it and press `⌘V` |
 | Tick a task | click it, or `Space` in NORMAL mode |
-| Graph of links (point at a dot to see its links, click to open it, drag to move, scroll to zoom) | `⇧⌘G` |
+| Graph of links (point at a dot to see its links, click to open it, drag it to pull its neighbours along, drag elsewhere to move the view, scroll to zoom) | `⇧⌘G` |
 | Change the colours | `⇧⌘D` |
 | All shortcuts | `?` |
 
