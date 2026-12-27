@@ -20,6 +20,7 @@ pub enum LineKind {
     TableHead
     Raw
     Hidden
+    Image
 }
 
 @derive(Copy, std.Eq)
@@ -66,6 +67,10 @@ pub struct LineLay {
     /// Source column each visual row starts at (single-cell lines only).
     pub starts: Vec<u64>
     pub frags: Vec<Frag>
+    /// Picture under the text rows, and its size here.
+    pub pic: Option<ui.ImageId>
+    pub pic_w: f32
+    pub pic_h: f32
 }
 
 pub struct Prefix {
@@ -78,6 +83,8 @@ pub struct Prefix {
 /// ASCII advance widths, `SLOTS` fonts x 128.
 pub struct Metrics {
     pub w: Vec<f32>
+    /// Pictures of the note being laid out, by target.
+    pub pics: Map<str, Pic>
 }
 
 pub const SLOT_BODY: u64 = 0
@@ -353,7 +360,7 @@ pub fn layout_line(s: str, zone: Zone, head: bool, in_comment0: bool, active: bo
     let n = s.len()
     let lay = LineLay {
         kind: .Body, y: 0.0, h: 0.0, pad: 0.0, row_h: 23.0, indent: 0.0, hang: 0.0,
-        cells: 1, cell_w: width, starts: [0], frags: [],
+        cells: 1, cell_w: width, starts: [0], frags: [], pic: .None, pic_w: 0.0, pic_h: 0.0,
     }
     if raw || zone == .Front || zone == .Fence || zone == .Code {
         lay.kind = if raw || zone == .Front { LineKind.Raw } else { LineKind.Code }
@@ -367,6 +374,20 @@ pub fn layout_line(s: str, zone: Zone, head: bool, in_comment0: bool, active: bo
         lay.starts = wrap_spans(s, whole, lay.kind, m, lay.hang, lay.hang, 0, width, 0, 0, mut lay.frags)
         lay.h = lay.starts.len().to_f32() * lay.row_h
         return lay
+    }
+    if embed_of(s) is .Some(e) {
+        if m.pics.get_cloned(e.0) is .Some(p) {
+            let want = if e.1 > 0.0 { e.1 } else { p.w }
+            lay.pic = .Some(p.id)
+            lay.pic_w = if want > width { width } else { want }
+            lay.pic_h = lay.pic_w * p.h / p.w
+            if !active {
+                lay.kind = .Image
+                lay.pad = 6.0
+                lay.h = lay.pic_h + 12.0
+                return lay
+            }
+        }
     }
     let t = s.trim()
     if !active && (t == "---" || t == "***" || t == "___") {
@@ -442,6 +463,7 @@ pub fn layout_line(s: str, zone: Zone, head: bool, in_comment0: bool, active: bo
     let x0 = if active { 0.0 } else { lay.hang }
     lay.starts = wrap_spans(s, spans, pre.kind, m, x0, lay.hang, pre.end, width, 0, 0, mut lay.frags)
     lay.h = lay.pad + lay.starts.len().to_f32() * lay.row_h
+    if lay.pic is .Some(_) { lay.h += lay.pic_h + 12.0 }
     lay
 }
 
@@ -606,7 +628,7 @@ pub fn step_row(lines: Vec<str>, ctx: Vec<LineCtx>, lays: Vec<LineLay>, line: u6
 
 priv fn test_metrics() -> Metrics {
     // Every ASCII glyph is 10pt wide.
-    Metrics { w: Vec.filled<f32>(SLOTS * 128, 10.0) }
+    Metrics { w: Vec.filled<f32>(SLOTS * 128, 10.0), pics: Map.new() }
 }
 
 priv fn shown_text(s: str, lay: LineLay) -> str {
@@ -687,4 +709,14 @@ test "vertical motion walks visual rows and keeps the column" {
     let lays = layout_doc(lines, ctx, .Some(0), false, m, 80.0)
     assert(step_row(lines, ctx, lays, 0, 2, 20.0, true, false, m, 80.0) == (0u64, 10u64))
     assert(step_row(lines, ctx, lays, 0, 10, 20.0, true, false, m, 80.0) == (1u64, 2u64))
+}
+
+test "a loaded picture takes its place, scaled to the column, and stays while its line is edited" {
+    let m = test_metrics()
+    let _ = m.pics.insert("a.png", Pic { id: ui.ImageId.none(), w: 800.0, h: 400.0 })
+    let idle = layout_line("![[a.png]]", .Text, false, false, false, false, m, 400.0)
+    assert(idle.kind == .Image && idle.pic_h == 200.0 && idle.h == 212.0)
+    assert(layout_line("![[a.png]]", .Text, false, false, true, false, m, 400.0).h == 23.0 + 212.0)
+    assert(layout_line("![[a.png|100]]", .Text, false, false, false, false, m, 400.0).pic_h == 50.0)
+    assert(layout_line("![[b.png]]", .Text, false, false, false, false, m, 400.0).pic is .None)
 }

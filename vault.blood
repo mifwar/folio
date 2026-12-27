@@ -89,7 +89,9 @@ pub fn extract_wikilinks(body: str) -> Vec<str> {
                 if end > start {
                     let raw: str = "${body[start..end]}"
                     let trimmed = raw.trim()
-                    if !trimmed.is_empty() {
+                    // `![[a.png]]` shows a picture; it is not a link to a note.
+                    let pic = i > 0 && body.byte(i - 1) == '!' && is_picture(trimmed)
+                    if !trimmed.is_empty() && !pic {
                         push_unique_str(mut out, trimmed)
                     }
                 }

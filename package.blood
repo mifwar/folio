@@ -1,10 +1,10 @@
 Package {
     name: "folio"
-    version: "0.7.0"
+    version: "0.8.0"
     entry: "folio.main"
     deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["folio_updates_init", "folio_check_updates", "folio_update_after_quit"]
-        macos: Link { c_sources: ["native/updates.m"], c_flags: ["-fobjc-arc"], frameworks: ["Cocoa"] }
+        symbols: ["folio_updates_init", "folio_check_updates", "folio_update_after_quit", "folio_paste_image", "folio_load_image"]
+        macos: Link { c_sources: ["native/updates.m", "native/images.m"], c_flags: ["-fobjc-arc"], frameworks: ["Cocoa", "ImageIO"] }
     }
 }

@@ -10,7 +10,7 @@ pub fn measure_metrics(mut v: ui.View<Msg>) -> Metrics {
         }
         w[slot * 128 + 9] = w[slot * 128 + 32] * 4.0
     }
-    Metrics { w: move w }
+    Metrics { w: move w, pics: Map.new() }
 }
 
 pub fn slot_font(slot: u64) -> ui.Font {
@@ -73,10 +73,11 @@ pub fn draw_doc(
     raw: bool,
     right: bool,
     p: Palette,
-    m: Metrics,
+    widths: Metrics,
 ) {
     let pane = s.panes[pid]
     let ni = pane_note_idx(pane)
+    let m = Metrics { w: widths.w.clone(), pics: note_pics(s, ni) }
     let lines = split_lines_exact(s.vault.notes[ni].body)
     let ctx = line_contexts(lines)
     let has_caret = pane.view_mode != .Split || pane.right == right
@@ -182,7 +183,7 @@ pub fn draw_doc(
                         let box_style = if is_table && picked { st_cell_sel } else if lay.kind == .TableHead { st_cell_hdr } else if is_table { st_cell } else { line_bg }
                         v.col("c$c", ui.Box { w: .Fixed { pt: lay.cell_w }, h: .Fixed { pt: lay.h }, gap: 0.0, style: box_style }) { mut v =>
                             if lay.pad > 0.0 { v.spacer("pt", .Fixed { pt: 1.0 }, .Fixed { pt: lay.pad }) }
-                            let rows = if is_table { ((lay.h - lay.pad * 2.0) / lay.row_h + 0.5).to_u64() } else { lay.starts.len() }
+                            let rows = if is_table { ((lay.h - lay.pad * 2.0) / lay.row_h + 0.5).to_u64() } else if lay.kind == .Image { 0 } else { lay.starts.len() }
                             for r in 0..rows {
                                 v.stack("r$r", ui.Box { w: .Fill, h: .Fixed { pt: lay.row_h } }) { mut v =>
                                     // Layer 1: search hits, then selection, behind the text.
@@ -265,6 +266,11 @@ pub fn draw_doc(
                                             }
                                         }
                                     }
+                                }
+                            }
+                            if lay.pic is .Some(id) {
+                                v.row("pic", ui.Box { w: .Fill, h: .Fixed { pt: lay.pic_h }, gap: 0.0 }) { mut v =>
+                                    v.image("img", ui.Size { w: lay.pic_w, h: lay.pic_h }, id)
                                 }
                             }
                         }
