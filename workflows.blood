@@ -153,34 +153,3 @@ pub fn close_other_tabs(mut s: App) {
     s.panes[pid].active_tab = 0
     s.status = "closed other tabs"
 }
-
-pub fn rename_active_note(mut s: App, new_title_raw: str) needs { std.sys.Fs } {
-    let new_title = new_title_raw.trim()
-    if new_title.is_empty() { return }
-    let ni = active_note_idx(s)
-    if ni >= s.vault.notes.len() { return }
-    let old_abs = s.vault.notes[ni].abs_path.clone()
-    let old_rel = s.vault.notes[ni].rel_path.clone()
-    let dir = dir_of_rel(old_rel)
-    let new_rel = if dir.is_empty() { "$new_title.md" } else { "$dir/$new_title.md" }
-    let new_abs = "${s.vault.root}/$new_rel"
-    if s.dirty_notes.contains(ni) && !save_note(mut s, ni, false) { return }
-    let ok = try {
-        if std.sys.Fs.exists(new_abs)? {
-            s.status = "\"$new_title\" already exists here, not renamed"
-            return
-        }
-        std.sys.Fs.rename(old_abs, new_abs)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-    }
-    if ok {
-        s.vault.notes[ni].title = new_title.clone()
-        s.vault.notes[ni].rel_path = move new_rel
-        s.vault.notes[ni].abs_path = move new_abs
-        s.status = "renamed to $new_title"
-    } else {
-        s.status = "rename failed"
-    }
-}

@@ -1,0 +1,207 @@
+namespace folio
+
+// Which note a `[[link]]` names, and keeping links right when a note is renamed.
+
+/// Link target without the parts that do not name the note: `.md`, and the `\` of a table's `\|`.
+priv fn link_name(raw: str) -> str {
+    let t = raw.trim()
+    if t.ends_with("\\") { t = "${t[0..t.len() - 1]}" }
+    if t.ends_with(".md") { t = "${t[0..t.len() - 3]}" }
+    t
+}
+
+/// 2: `name` is the note's whole path. 1: its title or the end of its path. 0: another note.
+priv fn names_note(name: str, n: Note) -> u64 {
+    let path: str = "${n.rel_path[0..n.rel_path.len() - 3]}"
+    if eq_icase(name, path) { return 2 }
+    if eq_icase(name, n.title) { return 1 }
+    if name.len() + 1 >= path.len() { return 0 }
+    let at = path.len() - name.len()
+    if path.byte(at - 1) == '/' && path.is_char_boundary(at) && eq_icase("${path[at..path.len()]}", name) { 1 } else { 0 }
+}
+
+@derive(Copy, std.Eq)
+pub enum LinkHit {
+    No
+    Yes
+    /// Several notes answer to this name and none by its whole path.
+    Unsure
+}
+
+pub fn link_hits(notes: [Note], idx: u64, target: str) -> LinkHit {
+    let name = link_name(target)
+    if name.is_empty() { return .No }
+    let mine = names_note(name, notes[idx])
+    if mine == 0 { return .No }
+    if mine == 2 { return .Yes }
+    let whole = false
+    let more = false
+    for i in 0..notes.len() {
+        if i == idx { continue }
+        let k = names_note(name, notes[i])
+        if k == 2 { whole = true }
+        if k == 1 { more = true }
+    }
+    if whole { .No } else if more { .Unsure } else { .Yes }
+}
+
+/// `body` with every link to `notes[idx]` pointing at its new title in the same folder, and how
+/// many links were changed and how many were left because their name is shared. Code is skipped.
+pub fn relink(body: str, notes: [Note], idx: u64, new_title: str) -> (str, u64, u64) {
+    let clash = false
+    for i in 0..notes.len() { if i != idx && eq_icase(notes[i].title, new_title) { clash = true } }
+    let dir = dir_of_rel(notes[idx].rel_path)
+    let old = notes[idx].title
+    let done: u64 = 0
+    let unsure: u64 = 0
+    // Split on `\n` alone so Windows line endings survive in notes the user is not even looking at.
+    let lines: Vec<str> = []
+    for l in body.split("\n") { lines.push("$l") }
+    let ctx = line_contexts(split_lines_exact(body))
+    let out: Vec<str> = []
+    for li in 0..lines.len() {
+        let ln = lines[li]
+        if ctx[li].zone == .Code || !ln.contains("[[") { out.push(ln.clone()); continue }
+        let made = ""
+        let from: u64 = 0
+        let i: u64 = 0
+        while i + 1 < ln.len() {
+            if ln.byte(i) == '`' {
+                let e = find_in(ln, "`", i + 1, ln.len())
+                i = if e < ln.len() { e + 1 } else { i + 1 }
+                continue
+            }
+            if ln.byte(i) != '[' || ln.byte(i + 1) != '[' { i += 1; continue }
+            let a = i + 2
+            let close = find_in(ln, "]]", a, ln.len())
+            if close == ln.len() { break }
+            let bar = find_in(ln, "|", a, close)
+            let b = find_in(ln, "#", a, bar)
+            i = close + 2
+            let raw: str = "${ln[a..b]}"
+            let hit = link_hits(notes, idx, raw)
+            if hit == .Unsure { unsure += 1 }
+            if hit != .Yes { continue }
+            let name = link_name(raw)
+            let folder = dir_of_rel(name)
+            let tail = if raw.trim().ends_with("\\") { "\\" } else { "" }
+            let ext = if raw.trim().ends_with(".md") || raw.trim().ends_with(".md\\") { ".md" } else { "" }
+            let bare = folder.is_empty() && !name.contains("/")
+            // A plain name that another note already has would open that one: add the folder.
+            let full = bare && clash && !dir.is_empty()
+            let to = if full { "$dir/$new_title" } else if bare { new_title.clone() } else { "$folder/$new_title" }
+            let label = if bar < close {
+                // Text that merely repeated the old name follows it; any other text is the user's.
+                if ln[bar + 1..close] == old { "|$new_title" } else { "${ln[bar..close]}" }
+            } else if full { "|$new_title" } else { "" }
+            made = "$made${ln[from..a]}$to$ext${ln[b..bar]}$tail$label"
+            from = close
+            done += 1
+        }
+        out.push("$made${ln[from..ln.len()]}")
+    }
+    (std.text.join(out, "\n"), done, unsure)
+}
+
+/// Text shown after a rename: what happened to the links in the rest of the vault.
+priv fn rename_report(title: str, links: u64, notes: u64, unsure: u64, failed: u64) -> str {
+    let m = "renamed to $title"
+    if links > 0 { m = "$m  ·  $links link(s) updated in $notes note(s)" }
+    if unsure > 0 { m = "$m  ·  $unsure left: name shared with another note" }
+    if failed > 0 { m = "$m  ·  $failed note(s) not saved yet" }
+    m
+}
+
+pub fn rename_active_note(mut s: App, new_title_raw: str) needs { std.sys.Fs } {
+    let ni = active_note_idx(s)
+    if ni >= s.vault.notes.len() { return }
+    let new_title = link_name(new_title_raw)
+    if new_title.is_empty() || new_title == s.vault.notes[ni].title { return }
+    if new_title.contains("/") || new_note_rel(new_title) is .None {
+        s.status = "cannot rename: that name has characters links or files cannot use"
+        return
+    }
+    if s.dirty_notes.contains(ni) && !save_note(mut s, ni, false) { return }
+    // Links may have been added elsewhere since the vault was read.
+    for i in 0..s.vault.notes.len() {
+        if s.dirty_notes.contains(i) { continue }
+        if read_disk(s.vault.notes[i].abs_path) is .Text { text } && s.vault.notes[i].disk != .Some(text.clone()) {
+            s.vault.notes[i].body = text.clone()
+            s.vault.notes[i].disk = .Some(text.clone())
+            s.vault.notes[i].links = extract_wikilinks(split_frontmatter(text).1)
+            if s.undo_note == i { s.undo_stack = [] }
+        }
+    }
+    let changed: Vec<(u64, str)> = []
+    let links: u64 = 0
+    let unsure: u64 = 0
+    for i in 0..s.vault.notes.len() {
+        if !s.vault.notes[i].body.contains("[[") { continue }
+        let r = relink(s.vault.notes[i].body, s.vault.notes.view_of(), ni, new_title)
+        links += r.1
+        unsure += r.2
+        if r.1 > 0 { changed.push((i, r.0.clone())) }
+    }
+
+    let old_abs = s.vault.notes[ni].abs_path.clone()
+    let old_rel = s.vault.notes[ni].rel_path.clone()
+    let dir = dir_of_rel(old_rel)
+    let new_rel = if dir.is_empty() { "$new_title.md" } else { "$dir/$new_title.md" }
+    let new_abs = "${s.vault.root}/$new_rel"
+    let ok = try {
+        // The disk ignores case, so changing only the case finds the note itself.
+        if !eq_icase(old_rel, new_rel) && std.sys.Fs.exists(new_abs)? {
+            s.status = "\"$new_title\" already exists here, not renamed"
+            return
+        }
+        std.sys.Fs.rename(old_abs, new_abs)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !ok {
+        s.status = "rename failed"
+        return
+    }
+    s.vault.notes[ni].title = new_title.clone()
+    s.vault.notes[ni].rel_path = move new_rel
+    s.vault.notes[ni].abs_path = move new_abs
+
+    let failed: u64 = 0
+    for c in changed {
+        s.vault.notes[c.0].body = c.1.clone()
+        s.vault.notes[c.0].links = extract_wikilinks(split_frontmatter(c.1).1)
+        // Undoing past this point would bring the dead links back.
+        if s.undo_note == c.0 { s.undo_stack = [] }
+        let _ = s.dirty_notes.insert(c.0)
+        if !save_note(mut s, c.0, false) { failed += 1 }
+    }
+    clamp_caret(mut s)
+    s.status = rename_report(new_title, links, changed.len(), unsure, failed)
+}
+
+priv fn link_vault(rels: Vec<str>) -> Vec<Note> {
+    let out: Vec<Note> = []
+    for r in rels {
+        let n = test_note(r, "", .None)
+        n.title = title_from_rel(r)
+        out.push(move n)
+    }
+    out
+}
+
+test "renaming rewrites every form of link to that note only" {
+    let ns = link_vault(["01 Project/Zen/Plan.md", "Home.md", "01 Project/Zen/Planner.md"])
+    let same = "[[Planner]] `[[Plan]]` [[Zen]] [[n/Plan]]\n```\n[[Plan]]\n```\n[[Plan"
+    let r = relink("[[Plan]] ![[plan#Goals|g]] **[[Zen/Plan|Plan]]** [[01 Project/Zen/Plan.md|📋 All]] [[Plan\\|x]]\n$same", ns.view_of(), 0, "Road map")
+    assert(r.0 == "[[Road map]] ![[Road map#Goals|g]] **[[Zen/Road map|Road map]]** [[01 Project/Zen/Road map.md|📋 All]] [[Road map\\|x]]\n$same")
+    assert(r.1 == 5 && r.2 == 0)
+    assert(relink("a\r\n[[Plan]]\r\n", ns.view_of(), 0, "X").0 == "a\r\n[[X]]\r\n")
+}
+
+test "shared names are left alone, and a new clash gets the folder" {
+    let ns = link_vault(["a/Plan.md", "b/Plan.md", "c/Solo.md"])
+    let r = relink("[[Plan]] [[a/Plan]] [[b/Plan]]", ns.view_of(), 0, "New")
+    assert(r.0 == "[[Plan]] [[a/New]] [[b/Plan]]" && r.1 == 1 && r.2 == 1)
+    assert(relink("[[Solo]]", ns.view_of(), 2, "Plan").0 == "[[c/Plan|Plan]]")
+}
