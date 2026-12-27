@@ -1,0 +1,257 @@
+namespace folio
+
+// `folio mv` and `folio check`: tidying the notes from a shell or an agent, without the window.
+
+const USAGE: str = "usage:
+  folio [vault]                                    open the app
+  folio mv [--dry-run] [--vault DIR] <note> <to>   rename or move a note and update every link to it
+  folio check [--vault DIR]                        list broken links, notes nothing links to, and shared names
+
+Paths are relative to the notes folder. <to> is a new path, an existing folder, a folder ending in /,
+or . for the top. mv never replaces a note.
+Exit code: 0 done, 1 broken links found or some links not updated, 2 nothing was done.
+"
+
+/// `code` 2 means nothing was done, and `out` says why.
+pub struct CliResult {
+    pub code: u8
+    pub out: str
+}
+
+pub fn is_cli(cmd: str) -> bool {
+    cmd == "mv" || cmd == "check" || cmd == "--help" || cmd == "-h"
+}
+
+priv fn refuse(why: str) -> CliResult { CliResult { code: 2, out: "folio: $why\n" } }
+
+pub fn run_cli(args: Vec<str>, home: str, default_root: str) -> CliResult needs { std.sys.Fs, std.tasks.Tasks } {
+    let root = default_root.clone()
+    let dry = false
+    let rest: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if a == "--help" || a == "-h" { return CliResult { code: 0, out: USAGE.clone() } }
+        if a == "--dry-run" && args[0] == "mv" { dry = true; continue }
+        if a == "--vault" && i < args.len() {
+            root = args[i].clone()
+            i += 1
+            continue
+        }
+        if a.starts_with("-") { return refuse("unknown or incomplete option $a\n$USAGE") }
+        rest.push(a.clone())
+    }
+    if args[0] == "mv" {
+        if rest.len() != 2 { return refuse("mv needs a note and where it goes\n$USAGE") }
+    } else if args[0] == "check" {
+        if rest.len() != 0 { return refuse("check takes no paths, only --vault DIR") }
+    } else {
+        return CliResult { code: 0, out: USAGE.clone() }
+    }
+    while root.len() > 1 && root.ends_with("/") { root = "${root[0..root.len() - 1]}" }
+
+    // A folder that cannot be read may hold links: moving would break them, and checking would lie.
+    let rels: Vec<str> = []
+    let abss: Vec<str> = []
+    if !collect_md_paths(root, "", mut rels, mut abss) { return refuse("cannot read all of $root") }
+    let vault = load_vault(root)
+    if args[0] == "check" { return cli_check(vault) }
+    cli_mv(new_app(move vault, home.clone(), default_key_config(""), [], ""), rest[0], rest[1], dry)
+}
+
+/// A path as typed, without the notes folder or `./` in front.
+priv fn typed_rel(root: str, raw: str) -> str {
+    let t = raw.trim()
+    if t.starts_with("$root/") { return "${t[root.len() + 1..t.len()]}" }
+    if t.starts_with("./") { "${t[2..t.len()]}" } else { t }
+}
+
+priv fn cli_mv(move s: App, from_raw: str, to_raw: str, dry: bool) -> CliResult needs { std.sys.Fs } {
+    let from = typed_rel(s.vault.root, from_raw)
+    let found: Option<u64> = .None
+    for i in 0..s.vault.notes.len() {
+        let r = s.vault.notes[i].rel_path
+        if r == from || r == "$from.md" { found = .Some(i); break }
+    }
+    let .Some(ni) = found else { return refuse("no note at \"$from\" in ${s.vault.root}") }
+    let old = s.vault.notes[ni].rel_path.clone()
+    let title = s.vault.notes[ni].title.clone()
+
+    let to = typed_rel(s.vault.root, to_raw)
+    let into = to.ends_with("/")
+    while to.ends_with("/") { to = "${to[0..to.len() - 1]}" }
+    let new_rel = if to_raw.trim() == "." || to_raw.trim() == "./" { "$title.md" }
+        else if to.is_empty() { return refuse("\"$to_raw\" is not a place in the notes folder") }
+        else if to.ends_with(".md") && !into { to.clone() }
+        else if into || is_folder("${s.vault.root}/$to") { "$to/$title.md" }
+        else { "$to.md" }
+    if new_note_rel(new_rel) is .None {
+        return refuse("\"$new_rel\" has characters links or files cannot use, or is a folder Folio does not read")
+    }
+    if new_rel == old { return refuse("\"$old\" is already there") }
+
+    let r = relocate(mut s, ni, new_rel, "", dry)
+    if !r.done { return refuse(s.status) }
+
+    let out = "${if dry { "would move" } else { "moved" }} $old -> $new_rel\n"
+    if r.changed.len() > r.failed.len() {
+        out = "$out${if dry { "would update" } else { "updated" }} the links in:\n"
+        for c in r.changed { if !r.failed.contains(c) { out = "$out  $c\n" } }
+    }
+    if r.failed.len() > 0 {
+        out = "${out}NOT updated, the note could not be saved or changed meanwhile. Fix its links to $old by hand:\n${indented(r.failed)}"
+    }
+    if r.unsure.len() > 0 {
+        out = "${out}left alone, these links to \"$title\" could mean another note with that name:\n${indented(r.unsure)}"
+    }
+    let shared: Vec<str> = []
+    let blind: Vec<str> = []
+    for n in s.vault.notes {
+        if n.rel_path != old && n.rel_path != new_rel && eq_icase(n.title, title_from_rel(new_rel)) { shared.push(n.rel_path.clone()) }
+        if n.disk is .None { blind.push(n.rel_path.clone()) }
+    }
+    if shared.len() > 0 { out = "${out}warning: the new name is shared, so links by name alone may open the wrong note:\n${indented(shared)}" }
+    if blind.len() > 0 { out = "${out}warning: could not read these, so their links were not looked at:\n${indented(blind)}" }
+    CliResult { code: if r.failed.len() > 0 { 1 } else { 0 }, out: move out }
+}
+
+priv fn indented(paths: Vec<str>) -> str {
+    let out = ""
+    for p in paths { out = "$out  $p\n" }
+    out
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.list(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Names of every file a link could open besides notes, in lower case: PDFs, canvases, pictures.
+priv fn other_files(dir: str, mut out: Set<str>) needs { std.sys.Fs } {
+    let items = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => { return } }
+    for it in items {
+        if it.name.starts_with(".") || it.name == "node_modules" { continue }
+        match it.kind {
+            .Dir => { other_files("$dir/${it.name}", mut out) }
+            .File => { let _ = out.insert(it.name.lower()) }
+            _ => ()
+        }
+    }
+}
+
+/// `ln` with its inline code blanked out, read the way `relink` reads it.
+priv fn without_code(ln: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < ln.len() {
+        if ln.byte(i) != '`' { i += 1; continue }
+        let e = find_in(ln, "`", i + 1, ln.len())
+        if e == ln.len() { break }
+        out = "$out${ln[from..i]} "
+        i = e + 1
+        from = i
+    }
+    "$out${ln[from..ln.len()]}"
+}
+
+/// Every link in note `n` that opens nothing, as `path:line: [[target]]`. Code is skipped.
+priv fn broken_links(notes: [Note], n: Note, files: Set<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if !n.body.contains("[[") { return out }
+    let lines = split_lines_exact(n.body)
+    let ctx = line_contexts(lines)
+    for li in 0..lines.len() {
+        if ctx[li].zone != .Text || !lines[li].contains("[[") { continue }
+        for t in extract_wikilinks(without_code(lines[li])) {
+            // Templates hold links that are filled in later.
+            if t.contains("{{") || t.contains("<%") { continue }
+            if find_note_by_title(notes, t) is .Some(_) || files.contains(title_from_rel(t).lower()) { continue }
+            out.push("${n.rel_path}:${li + 1}: [[$t]]")
+        }
+    }
+    out
+}
+
+/// Notes that share a name, one line for each name.
+// ponytail: compares every pair of names; group them in a map if vaults reach tens of thousands.
+priv fn shared_names(notes: [Note]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..notes.len() {
+        let first = true
+        let same: Vec<str> = []
+        for j in 0..notes.len() {
+            if !eq_icase(notes[j].title, notes[i].title) { continue }
+            if j < i { first = false; break }
+            same.push(notes[j].rel_path.clone())
+        }
+        if first && same.len() > 1 { out.push(std.text.join(same, "  |  ")) }
+    }
+    out
+}
+
+priv fn cli_check(v: Vault) -> CliResult needs { std.sys.Fs } {
+    let files: Set<str> = Set.new()
+    other_files(v.root, mut files)
+    let broken: Vec<str> = []
+    let alone: Vec<str> = []
+    let blind: Vec<str> = []
+    for n in v.notes {
+        if n.disk is .None { blind.push(n.rel_path.clone()) }
+        if n.backlinks.len() == 0 && !eq_icase(n.title, "Home") { alone.push(n.rel_path.clone()) }
+        for b in broken_links(v.notes.view_of(), n, files) { broken.push(b.clone()) }
+    }
+    let shared = shared_names(v.notes.view_of())
+    let out = "${v.notes.len()} notes in ${v.root}\n"
+    out = "$out\nbroken links: ${broken.len()}\n${indented(broken)}"
+    out = "$out\nnothing links to: ${alone.len()}\n${indented(alone)}"
+    out = "$out\nshared names: ${shared.len()}\n${indented(shared)}"
+    if blind.len() > 0 { out = "$out\ncould not read: ${blind.len()}\n${indented(blind)}" }
+    CliResult { code: if broken.len() + blind.len() > 0 { 1 } else { 0 }, out: move out }
+}
+
+test "mv from the shell moves the file and its links, and refuses what it cannot do" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/v/a")?
+        std.sys.Fs.make_dir_all("/v/b")?
+        std.sys.write_text("/v/Home.md", "[[a/One]] [[Two|x]]")?
+        std.sys.write_text("/v/a/One.md", "one")?
+        std.sys.write_text("/v/a/Two.md", "two")?
+
+        let dry = run_cli(["mv", "--dry-run", "a/One.md", "b"], "/h", "/v")
+        assert(dry.code == 0 && dry.out == "would move a/One.md -> b/One.md\nwould update the links in:\n  Home.md\n")
+        assert(std.sys.Fs.exists("/v/a/One.md")? && std.sys.Fs.read_text("/v/Home.md")? == "[[a/One]] [[Two|x]]")
+
+        assert(run_cli(["mv", "/v/a/One.md", "b"], "/h", "/v").code == 0)
+        assert(run_cli(["mv", "--vault", "/v/", "a/Two", "c/New name"], "/h", "/no").code == 0)
+        assert(std.sys.Fs.read_text("/v/Home.md")? == "[[b/One]] [[New name|x]]")
+        assert(std.sys.Fs.read_text("/v/b/One.md")? == "one" && std.sys.Fs.read_text("/v/c/New name.md")? == "two")
+
+        for bad in [["b/One", "c/New name.md"], ["gone", "x"], ["b/One", "../x"], ["b/One", "b/"], ["b/One", ""], ["b/One", "/"], ["b/One", "/etc/x"]] {
+            let args: Vec<str> = ["mv"]
+            for b in bad { args.push(b.clone()) }
+            assert(run_cli(args, "/h", "/v").code == 2)
+        }
+        assert(run_cli(["check"], "/h", "/missing").code == 2)
+        assert(std.sys.Fs.read_text("/v/b/One.md")? == "one" && std.sys.Fs.read_text("/v/c/New name.md")? == "two")
+    }
+}
+
+test "check finds broken links, lonely notes and shared names, not code or files" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/v/a")?
+        std.sys.Fs.make_dir_all("/v/_Media")?
+        std.sys.write_text("/v/_Media/Doc.pdf", "")?
+        std.sys.write_text("/v/Home.md", "---\nx: 1\n---\n[[a/Plan]] [[doc.pdf]] `[[code]]` [[#top]]\n```\n[[ -f x ]]\n```\n[[Gone#h|g]]")?
+        std.sys.write_text("/v/Plan.md", "")?
+        std.sys.write_text("/v/a/Plan.md", "[[{{date}}]]")?
+        let r = run_cli(["check"], "/h", "/v")
+        assert(r.code == 1)
+        assert(r.out == "3 notes in /v\n\nbroken links: 1\n  Home.md:8: [[Gone]]\n\nnothing links to: 1\n  Plan.md\n\nshared names: 1\n  Plan.md  |  a/Plan.md\n")
+    }
+}

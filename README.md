@@ -75,6 +75,18 @@ The graph (`⇧⌘G`) shows how your notes link to each other:
 
 ![Graph of 121 linked notes with their titles](docs/graph.png)
 
+### From the command line
+
+Two commands tidy notes without opening the window, for scripts and coding agents. Everything else (writing, searching, reading) is plain files.
+
+```sh
+folio mv "00 Quick Notes/x.md" "03 Resources/Better name.md"   # rename or move, and update every link to it
+folio mv --dry-run "a/Plan.md" "04 Archive/"                   # only show what would change
+folio check                                                    # broken links, notes nothing links to, shared names
+```
+
+Both use your notes folder unless you add `--vault DIR`. `mv` never replaces a note, moves one note at a time, and names any note whose links it could not update. `check` changes nothing. Folio can stay open meanwhile. If `folio` is not found, run `~/Applications/Folio.app/Contents/MacOS/folio`.
+
 ### Folders it expects
 
 Some shortcuts assume a numbered layout: `00 Quick Notes`, `01 Project`, `02 Areas`, `03 Resources` and `04 Archive`. New quick notes go to `00 Quick Notes`, daily notes to `02 Areas/Tasks/Daily` (from `Templates/Daily Notes.md` if you have one), and a note called `Home` opens the first time. Other layouts work, but `⌘2` to `⌘6`, which filter the file list by these folders, will not match them, and these names cannot be changed in settings yet.

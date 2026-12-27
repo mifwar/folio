@@ -174,7 +174,7 @@ pub fn rename_active_note(mut s: App, new_title_raw: str) needs { std.sys.Fs } {
         return
     }
     let dir = dir_of_rel(s.vault.notes[ni].rel_path)
-    relocate(mut s, ni, if dir.is_empty() { "$new_title.md" } else { "$dir/$new_title.md" }, "renamed to $new_title")
+    let _ = relocate(mut s, ni, if dir.is_empty() { "$new_title.md" } else { "$dir/$new_title.md" }, "renamed to $new_title", false)
 }
 
 /// Moves the open note into folder `dir` ("" is the top of the vault), creating it if needed.
@@ -186,12 +186,23 @@ pub fn move_active_note(mut s: App, dir: str) needs { std.sys.Fs } {
         s.status = "\"$title\" is already there"
         return
     }
-    relocate(mut s, ni, if dir.is_empty() { "$title.md" } else { "$dir/$title.md" }, "moved to ${folder_label(dir)}")
+    let _ = relocate(mut s, ni, if dir.is_empty() { "$title.md" } else { "$dir/$title.md" }, "moved to ${folder_label(dir)}", false)
+}
+
+/// What `relocate` did, as note paths from before the move. `App.status` says it in one line.
+pub struct Moved {
+    pub done: bool
+    pub changed: Vec<str>
+    /// Notes with links left alone because another note has the same name.
+    pub unsure: Vec<str>
+    pub failed: Vec<str>
 }
 
 /// Gives a note a new path on disk and points every link at it. Never replaces another file.
-priv fn relocate(mut s: App, ni: u64, new_rel: str, what: str) needs { std.sys.Fs } {
-    if s.dirty_notes.contains(ni) && !save_note(mut s, ni, false) { return }
+/// `dry`: only works out what would change.
+priv fn relocate(mut s: App, ni: u64, new_rel: str, what: str, dry: bool) -> Moved needs { std.sys.Fs } {
+    let res = Moved { done: false, changed: [], unsure: [], failed: [] }
+    if s.dirty_notes.contains(ni) && !save_note(mut s, ni, false) { return res }
     // Links may have been added elsewhere since the vault was read.
     for i in 0..s.vault.notes.len() {
         if s.dirty_notes.contains(i) { continue }
@@ -211,8 +222,14 @@ priv fn relocate(mut s: App, ni: u64, new_rel: str, what: str) needs { std.sys.F
         if !s.vault.notes[i].body.contains("[[") { continue }
         let r = relink(s.vault.notes[i].body, s.vault.notes.view_of(), ni, new_rel)
         links += r.1
-        if retitled { unsure += r.2 }
-        if r.1 > 0 { changed.push((i, r.0.clone())) }
+        if retitled && r.2 > 0 {
+            unsure += r.2
+            res.unsure.push(s.vault.notes[i].rel_path.clone())
+        }
+        if r.1 > 0 {
+            changed.push((i, r.0.clone()))
+            res.changed.push(s.vault.notes[i].rel_path.clone())
+        }
     }
 
     let old_abs = s.vault.notes[ni].abs_path.clone()
@@ -221,7 +238,11 @@ priv fn relocate(mut s: App, ni: u64, new_rel: str, what: str) needs { std.sys.F
         // The disk ignores case, so changing only the case finds the note itself.
         if !eq_icase(s.vault.notes[ni].rel_path, new_rel) && std.sys.Fs.exists(new_abs)? {
             s.status = "\"$new_title\" already exists there, nothing changed"
-            return
+            return res
+        }
+        if dry {
+            res.done = true
+            return res
         }
         let dir = dir_of_rel(new_rel)
         if !dir.is_empty() { std.sys.Fs.make_dir_all("${s.vault.root}/$dir")? }
@@ -232,20 +253,21 @@ priv fn relocate(mut s: App, ni: u64, new_rel: str, what: str) needs { std.sys.F
     }
     if !ok {
         s.status = "could not change the file on disk, nothing changed"
-        return
+        return res
     }
+    res.done = true
     s.vault.notes[ni].title = move new_title
     s.vault.notes[ni].folder = top_folder(new_rel)
     s.vault.notes[ni].rel_path = new_rel.clone()
     s.vault.notes[ni].abs_path = move new_abs
 
-    let failed: u64 = 0
-    for c in changed {
+    for k in 0..changed.len() {
+        let c = changed[k].clone()
         s.vault.notes[c.0].body = c.1.clone()
         // Undoing past this point would bring the dead links back.
         if s.undo_note == c.0 { s.undo_stack = [] }
         let _ = s.dirty_notes.insert(c.0)
-        if !save_note(mut s, c.0, false) { failed += 1 }
+        if !save_note(mut s, c.0, false) { res.failed.push(res.changed[k].clone()) }
     }
 
     // The file tree relies on notes being in path order.
@@ -259,7 +281,8 @@ priv fn relocate(mut s: App, ni: u64, new_rel: str, what: str) needs { std.sys.F
     renumber(mut s, map)
     all_backlinks(mut s.vault.notes)
     clamp_caret(mut s)
-    s.status = relink_report(what, links, changed.len(), unsure, failed)
+    s.status = relink_report(what, links, changed.len(), unsure, res.failed.len())
+    res
 }
 
 /// Asks once, then moves the open note's file to the macOS Trash. `sure`: do not ask.

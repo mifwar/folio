@@ -6,6 +6,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         let home = std.sys.Env.var("HOME") ?? "."
         let keys = load_key_config(home)
         let vault_root = if keys.vault.is_empty() { "$home/obsidian-vault" } else { keys.vault.clone() }
+        if args.len() > 0 && is_cli(args[0]) {
+            let r = run_cli(args, home, vault_root)
+            if r.code < 2 { std.sys.Stdio.write_out(r.out)? } else { std.sys.Stdio.eprintln(r.out.trim()) }
+            return r.code
+        }
         let bench_only = false
         for i in 0..args.len() {
             let .Some(a) = args.get_view(i) else { continue }
