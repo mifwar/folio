@@ -125,6 +125,7 @@ pub fn draw_doc(
     let st_quote_bar = v.style(ui.Style { bg: .Some(p.surface2), radius: 1.0 })
     let st_cell = v.style(ui.Style { bg: .Some(p.base), border: .Some(p.surface0), border_w: 1.0 })
     let st_cell_hdr = v.style(ui.Style { bg: .Some(p.mantle), border: .Some(p.surface0), border_w: 1.0 })
+    let st_cell_sel = v.style(ui.Style { bg: .Some(p.surface2.with_alpha(0.65)), border: .Some(p.surface0), border_w: 1.0 })
     let st_sel = v.style(ui.Style { bg: .Some(p.surface2.with_alpha(0.65)) })
     let st_hit = v.style(ui.Style { bg: .Some(p.yellow.with_alpha(0.35)), radius: 2.0 })
     let st_caret = v.style(ui.Style { bg: .Some(if s.vim_insert { p.peach } else { p.lavender }), radius: 1.0 })
@@ -173,7 +174,9 @@ pub fn draw_doc(
                     let is_table = lay.kind == .Table || lay.kind == .TableHead
                     let line_bg = if lay.kind == .Code { st_code_bg } else if on_caret && !s.vim_insert { st_cur_ln } else { ui.StyleId.none() }
                     for c in 0..lay.cells {
-                        let box_style = if lay.kind == .TableHead { st_cell_hdr } else if is_table { st_cell } else { line_bg }
+                        // ponytail: a selection tints whole table rows, not the exact cells it covers.
+                        let picked = sel is .Some(z) && i >= z.0 && i <= z.2
+                        let box_style = if is_table && picked { st_cell_sel } else if lay.kind == .TableHead { st_cell_hdr } else if is_table { st_cell } else { line_bg }
                         v.col("c$c", ui.Box { w: .Fixed { pt: lay.cell_w }, h: .Fixed { pt: lay.h }, gap: 0.0, style: box_style }) { mut v =>
                             if lay.pad > 0.0 { v.spacer("pt", .Fixed { pt: 1.0 }, .Fixed { pt: lay.pad }) }
                             let rows = if is_table { ((lay.h - lay.pad * 2.0) / lay.row_h + 0.5).to_u64() } else { lay.starts.len() }
@@ -342,7 +345,7 @@ pub fn draw_doc(
                 let hit = hit_row(lines[li], lay, cell, r, x - cell.to_f32() * lay.cell_w, m)
                 if hit.link is .Some(l) {
                     if hit.on_text && (!shown_active || e.mods.cmd) {
-                        return .Send(Msg.Ed { pane: pid, top: top, act: .Follow { target: "${lines[li][l.la..l.lb]}" } })
+                        return .Send(Msg.Ed { pane: pid, top: top, act: .Grab { line: li, col: hit.col, target: "${lines[li][l.la..l.lb]}", x: e.x, y: e.y } })
                     }
                 }
                 if clicks == 2u32 { return .Send(Msg.Ed { pane: pid, top: top, act: .Word { line: li, col: hit.col } }) }
@@ -360,12 +363,14 @@ pub fn draw_doc(
                 let lay = lays[li]
                 let ry = (y - lay.y - lay.pad) / lay.row_h
                 let row = if ry < 0.0 { 0u64 } else { ry.to_u64() }
-                let r = if row < lay.starts.len() { row } else { lay.starts.len() - 1 }
-                let hit = hit_row(lines[li], lay, 0, r, e.x - left, m)
+                let r = if lay.cells > 1 || row < lay.starts.len() { row } else { lay.starts.len() - 1 }
+                let x = e.x - left
+                let cell = if lay.cells > 1 && x > 0.0 { std.num.min((x / lay.cell_w).to_u64(), lay.cells - 1) } else { 0u64 }
+                let hit = hit_row(lines[li], lay, cell, r, x - cell.to_f32() * lay.cell_w, m)
                 .Send(Msg.Ed { pane: pid, top: top, act: .Place { line: li, col: hit.col, ext: true, goal: -1.0 } })
             }
             .Up { button: _ } => if s.drag is .Some(_) { .Send(Msg.Ed { pane: pid, top: top, act: .Release }) } else { .Pass }
-            .Cancel => .Send(Msg.Ed { pane: pid, top: top, act: .Release })
+            .Cancel => .Send(Msg.Ed { pane: pid, top: top, act: .Drop })
             _ => .Pass
         }
     }
@@ -373,6 +378,13 @@ pub fn draw_doc(
     // NORMAL-mode j/k walk wrapped rows (`nnoremap j gj`). Counts and operators stay line-wise.
     if focused && !s.vim_insert && !s.cmd_mode {
         let none = ui.Mods {}
+        let cmd_keys: [u32; 5] = ['c', 'x', 'v', 'a', 'z']
+        for ch in cmd_keys {
+            let k = ui.KeyIn.Char { ch: ch }
+            let cmd = ui.Mods { cmd: true }
+            if key_op(k, cmd) is .Some(op) { v.key(k, cmd, Msg.Ed { pane: pid, top: top, act: .Op { op: op, ext: false } }) }
+        }
+        if s.sel is .Some(_) { v.key(.Backspace, none, Msg.Ed { pane: pid, top: top, act: .Op { op: .Back, ext: false } }) }
         for down in [true, false] {
             let key = ui.KeyIn.Char { ch: if down { s.keys.move_down } else { s.keys.move_up } }
             let arrow = if down { ui.KeyIn.Down } else { ui.KeyIn.Up }

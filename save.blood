@@ -1,0 +1,180 @@
+namespace folio
+
+// Writing notes to disk. `Note.disk` is the file's text as folio last read or wrote it; a file
+// that no longer matches was changed elsewhere (Obsidian, sync) and is never overwritten silently.
+
+@derive(Copy, std.Eq)
+pub enum SaveResult {
+    Saved
+    Conflict
+    Failed
+}
+
+pub enum DiskText {
+    Text { text: str }
+    Missing
+    Unreadable
+}
+
+pub fn read_disk(path: str) -> DiskText needs { std.sys.Fs } {
+    try {
+        DiskText.Text { text: std.sys.Fs.read_text(path)? }
+    } catch {
+        std.sys.IoError { kind, .. } => if kind == .NotFound { DiskText.Missing } else { DiskText.Unreadable }
+        std.Malformed { .. } => DiskText.Unreadable
+    }
+}
+
+pub fn write_note(mut n: Note, force: bool) -> SaveResult needs { std.sys.Fs } {
+    if !force {
+        let now = read_disk(n.abs_path)
+        if now is .Unreadable { return .Failed }
+        if now is .Text { text } && text == n.body {
+            n.disk = .Some(n.body.clone())
+            return .Saved
+        }
+        let known = match move now {
+            .Text { text } => n.disk == .Some(text)
+            _ => n.disk is .None
+        }
+        if !known { return .Conflict }
+    }
+    let ok = try {
+        std.sys.write_text(n.abs_path, n.body)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !ok { return .Failed }
+    n.disk = .Some(n.body.clone())
+    .Saved
+}
+
+pub fn save_note(mut s: App, ni: u64, force: bool) -> bool needs { std.sys.Fs } {
+    let r = write_note(mut s.vault.notes[ni], force)
+    let title = s.vault.notes[ni].title.clone()
+    match r {
+        .Saved => {
+            let _ = s.dirty_notes.remove(ni)
+            let _ = s.conflicts.remove(ni)
+        }
+        .Conflict => {
+            let _ = s.conflicts.insert(ni)
+            s.status = "\"$title\" changed outside folio  ·  :w! keep mine  ·  :e! load theirs"
+        }
+        .Failed => { s.status = "E212: could not save \"$title\"" }
+    }
+    r == .Saved
+}
+
+/// Saves every edited note. False when something could not be saved.
+pub fn save_all(mut s: App) -> bool needs { std.sys.Fs } {
+    let ok = true
+    for ni in 0..s.vault.notes.len() {
+        if s.dirty_notes.contains(ni) && !save_note(mut s, ni, false) { ok = false }
+    }
+    ok
+}
+
+/// Timer save. Notes in conflict wait for the user instead of repeating the warning.
+pub fn autosave(mut s: App) needs { std.sys.Fs } {
+    for ni in 0..s.vault.notes.len() {
+        if s.dirty_notes.contains(ni) && !s.conflicts.contains(ni) { let _ = save_note(mut s, ni, false) }
+    }
+}
+
+pub fn has_autosave_work(s: App) -> bool {
+    s.dirty_notes.len() > s.conflicts.len()
+}
+
+pub fn quit_app(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    if save_all(mut s) { cmds.quit() } else { s.status = "not quitting: ${s.status}  ·  :q! discard" }
+}
+
+/// `:e!`: replaces the active note with what is on disk. `u` brings the replaced text back.
+pub fn load_theirs(mut s: App) needs { std.sys.Fs } {
+    let ni = active_note_idx(s)
+    if ni >= s.vault.notes.len() { return }
+    if read_disk(s.vault.notes[ni].abs_path) is .Text { text } {
+        push_undo(mut s, ni)
+        s.vault.notes[ni].disk = .Some(text.clone())
+        s.vault.notes[ni].body = text.clone()
+        let _ = s.dirty_notes.remove(ni)
+        let _ = s.conflicts.remove(ni)
+        clamp_caret(mut s)
+        s.status = "loaded \"${s.vault.notes[ni].title}\" from disk"
+    } else {
+        s.status = "cannot read \"${s.vault.notes[ni].title}\" from disk  ·  :w! keep mine"
+    }
+}
+
+/// Re-reads the vault. Edits are saved first, and open tabs follow their files: note indices
+/// shift whenever a file was added or removed.
+pub fn reload_vault(mut s: App) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    if !save_all(mut s) { return false }
+    let fresh = load_vault(s.vault.root)
+    if fresh.notes.len() == 0 {
+        s.status = "reload found no notes, keeping the open vault"
+        return false
+    }
+    let map: Vec<u64> = []
+    let home = find_note_by_title(fresh.notes.view_of(), "Home") ?? 0
+    for i in 0..s.vault.notes.len() {
+        let to = home
+        for j in 0..fresh.notes.len() {
+            if fresh.notes[j].rel_path == s.vault.notes[i].rel_path { to = j; break }
+        }
+        map.push(to)
+    }
+    for pi in 0..s.panes.len() {
+        for ti in 0..s.panes[pi].tabs.len() {
+            let old = s.panes[pi].tabs[ti]
+            s.panes[pi].tabs[ti] = if old < map.len() { map[old] } else { home }
+        }
+    }
+    for hi in 0..s.history.len() {
+        let old = s.history[hi]
+        s.history[hi] = if old < map.len() { map[old] } else { home }
+    }
+    s.vault = move fresh
+    s.undo_stack = []
+    s.undo_open = false
+    clamp_caret(mut s)
+    true
+}
+
+priv fn test_note(path: str, body: str, move disk: Option<str>) -> Note {
+    Note {
+        rel_path: path.clone(), abs_path: path.clone(), title: "n", folder: "", body: body.clone(),
+        disk: move disk, links: [], tags: [], backlinks: [],
+    }
+}
+
+test "saving never overwrites a file that changed elsewhere" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.write_text("/v/a.md", "one")?
+        let n = test_note("/v/a.md", "mine", .Some("one"))
+        assert(write_note(mut n, false) == .Saved)
+        assert(std.sys.Fs.read_text("/v/a.md")? == "mine")
+        n.body = "mine 2"
+        assert(write_note(mut n, false) == .Saved)
+
+        std.sys.write_text("/v/a.md", "theirs")?
+        n.body = "mine 3"
+        assert(write_note(mut n, false) == .Conflict)
+        assert(std.sys.Fs.read_text("/v/a.md")? == "theirs")
+        assert(write_note(mut n, true) == .Saved)
+        assert(std.sys.Fs.read_text("/v/a.md")? == "mine 3")
+
+        // Deleted elsewhere: not brought back. New note: created, but never over an existing file.
+        std.sys.Fs.remove("/v/a.md")?
+        n.body = "mine 4"
+        assert(write_note(mut n, false) == .Conflict)
+        let fresh = test_note("/v/b.md", "new", .None)
+        assert(write_note(mut fresh, false) == .Saved)
+        let clash = test_note("/v/b.md", "other", .None)
+        assert(write_note(mut clash, false) == .Conflict)
+        assert(std.sys.Fs.read_text("/v/b.md")? == "new")
+    }
+}

@@ -202,7 +202,7 @@ priv fn draw_editor_pane(
             v.row("hdr_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
                 v.text("title_${pane_id}_$ni", note.title, st_title)
                 if is_dirty {
-                    v.button_styled("save_$pane_id", "Save · ⌘S", st_save_btn, Msg.SaveNote)
+                    v.button_styled("save_$pane_id", if s.conflicts.contains(ni) { "Changed outside folio · :w! / :e!" } else { "Save · ⌘S" }, st_save_btn, Msg.SaveNote)
                 }
             }
             v.row("meta_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, gap: 8.0, align: .Center }) { mut v =>

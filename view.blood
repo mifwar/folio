@@ -704,7 +704,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                 })
             } else {
                 v.row("sb_l", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                    let mode_lbl = if !s.vim_mode { "STD" } else if s.vim_insert { "INSERT" } else { "NORMAL" }
+                    let mode_lbl = if !s.vim_mode { "STD" } else if s.vim_insert { "INSERT" } else if s.sel is .Some(_) { "VISUAL" } else { "NORMAL" }
                     let mode_st = if !s.vim_mode { st_pill_meta } else if s.vim_insert { st_pill_peach } else { st_pill_green }
                     v.row("st_mode_w", ui.Box { w: .Hug, align: .Center, style: mode_st }) { mut v =>
                         v.text("st_mode", mode_lbl, mode_st)

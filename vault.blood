@@ -6,6 +6,8 @@ pub struct Note {
     pub title: str
     pub folder: str
     pub body: str
+    /// File text as last read or written; `.None` until the file exists.
+    pub disk: Option<str>
     pub links: Vec<str>
     pub tags: Vec<str>
     pub backlinks: Vec<u64>
@@ -283,12 +285,9 @@ pub fn load_vault(root: str) -> Vault needs { std.sys.Fs, std.tasks.Tasks } {
     let loaded = std.tasks.par_map(idxs.view_of(), { i =>
         let rel = rels.get_cloned(i) ?? ""
         let abs = abss.get_cloned(i) ?? ""
-        let body = try {
-            std.sys.Fs.read_text(abs)?
-        } catch {
-            std.sys.IoError { .. } => ""
-            std.Malformed { .. } => ""
-        }
+        // An unreadable file loads empty with no `disk` text, so saving can never blank it.
+        let disk: Option<str> = if read_disk(abs) is .Text { text } { .Some(text.clone()) } else { .None }
+        let body = disk.clone() ?? ""
         let (yaml_tags, clean_body) = split_frontmatter(body)
         let links = extract_wikilinks(clean_body)
         let tags = extract_tags(clean_body)
@@ -302,6 +301,7 @@ pub fn load_vault(root: str) -> Vault needs { std.sys.Fs, std.tasks.Tasks } {
             rel_path: move rel,
             abs_path: move abs,
             body: move body,
+            disk: move disk,
             links: move links,
             tags: move tags,
             backlinks: [],

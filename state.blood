@@ -87,6 +87,7 @@ pub enum Msg {
     PromptRename
     JumpHeading { line_idx: u64 }
     Reload
+    AutoSave
     Quit
 }
 
@@ -103,12 +104,19 @@ pub struct App {
     pub split_nodes: Vec<SplitNode>
     pub split_root: u64
     pub dirty_notes: Set<u64>
+    /// Edited notes whose file changed outside folio; autosave leaves them to the user.
+    pub conflicts: Set<u64>
     pub editor_line: u64
     pub editor_col: u64
     /// Selection anchor (line, col); the caret is the other end.
     pub sel: Option<(u64, u64)>
     /// Where a mouse drag started, while the button is down.
     pub drag: Option<(f32, f32)>
+    /// Link under a press: opened on release, unless a drag from `grab` selected text instead.
+    pub grab: Option<(u64, u64)>
+    pub grab_link: str
+    /// The last press began in NORMAL mode, so selecting keeps NORMAL and d/y/c act on it.
+    pub press_normal: bool
     /// Column x kept across Up/Down, or -1.
     pub goal_x: f32
     /// True while consecutive typing still belongs to the last undo step.

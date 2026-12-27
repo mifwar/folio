@@ -32,11 +32,13 @@ pub enum EdAct {
     /// Mouse press: like `Place`, and remembers where a drag would start.
     Press { line: u64, col: u64, ext: bool, x: f32, y: f32 }
     Word { line: u64, col: u64 }
+    /// Press on a link: opened on `Release`, or the start of a selection if the mouse moves.
+    Grab { line: u64, col: u64, target: str, x: f32, y: f32 }
     Release
+    Drop
     Insert { text: str }
     Op { op: EdOp, ext: bool }
     Toggle { line: u64 }
-    Follow { target: str }
     Scroll
 }
 
@@ -281,6 +283,49 @@ pub fn leave_insert(mut s: App, mut cmds: ui.Cmds<Msg>) {
     cmds.focus(ui.Id.none())
 }
 
+priv fn type_here(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.vim_insert = true
+    cmds.focus(editor_id(s, active_pane_id(s)))
+}
+
+priv fn follow_link(mut s: App, target: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process } {
+    if target.starts_with("http://") || target.starts_with("https://") || target.starts_with("mailto:") || target.starts_with("obsidian://") {
+        open_path_external(target)
+        s.status = "opened $target"
+        return
+    }
+    // `[[note#heading]]` opens the note; the heading part is not a title.
+    let cut: u64 = 0
+    while cut < target.len() && target.byte(cut) != '#' { cut += 1 }
+    cmds.send(Msg.JumpTitle { title: "${target[0..cut]}" })
+}
+
+/// NORMAL mode with text selected behaves like Vim's VISUAL: d/x, y, c, p and Escape act on it.
+pub fn act_on_selection(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Process } {
+    if s.sel is .None || s.vim_insert || s.cmd_mode || s.focus != .Editor { return false }
+    let op: u32 = match msg {
+        .VimOp { op } => op
+        .DeleteChar => 'd'
+        .PasteLine { .. } => 'p'
+        .EscapeAction => 0u32
+        _ => return false
+    }
+    if op == 'g' { return false }
+    s.vim_count = 0
+    s.vim_pending = ""
+    if op == 'd' || op == 'c' { run_op(mut s, .Cut, false) }
+    if op == 'p' { run_op(mut s, .Paste, false) }
+    if op == 'y' {
+        run_op(mut s, .Copy, false)
+        run_op(mut s, .Left, false)
+    }
+    // A partial-line yank: `p` must not treat it as whole lines.
+    if op == 'd' || op == 'c' || op == 'y' { s.vim_yank = "" }
+    s.sel = .None
+    if op == 'c' { enter_insert(mut s, mut cmds) } else { clamp_caret(mut s) }
+    true
+}
+
 pub fn apply_ed(mut s: App, pane: u64, top: f32, move act: EdAct, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process } {
     if pane >= s.panes.len() { return }
     s.panes[pane].top = top
@@ -295,15 +340,27 @@ pub fn apply_ed(mut s: App, pane: u64, top: f32, move act: EdAct, mut cmds: ui.C
     match move act {
         .Scroll => {}
         .Place { line, col, ext, goal } => {
+            if s.grab is .Some(g) {
+                caret_to(mut s, g.0, g.1, false)
+                s.grab = .None
+                s.grab_link = ""
+            }
             caret_to(mut s, line, col, ext)
             s.goal_x = goal
             return
         }
         .Press { line, col, ext, x, y } => {
             caret_to(mut s, line, col, ext)
-            s.vim_insert = true
             s.drag = .Some((x, y))
-            cmds.focus(editor_id(s, pane))
+            s.press_normal = s.vim_mode && !s.vim_insert
+            if !s.press_normal { type_here(mut s, mut cmds) }
+        }
+        .Grab { line, col, target, x, y } => {
+            s.sel = .None
+            s.drag = .Some((x, y))
+            s.grab = .Some((line, col))
+            s.grab_link = move target
+            s.press_normal = s.vim_mode && !s.vim_insert
         }
         .Word { line, col } => {
             caret_to(mut s, line, col, false)
@@ -313,10 +370,20 @@ pub fn apply_ed(mut s: App, pane: u64, top: f32, move act: EdAct, mut cmds: ui.C
             let b = word_right(ln, a)
             s.sel = .Some((line, a))
             s.editor_col = if b > col { b } else { col }
-            s.vim_insert = true
-            cmds.focus(editor_id(s, pane))
+            if s.press_normal { s.vim_insert = false; cmds.focus(ui.Id.none()) } else { type_here(mut s, mut cmds) }
         }
-        .Release => { s.drag = .None }
+        .Release => {
+            s.drag = .None
+            s.grab = .None
+            let link = std.mem.replace(mut s.grab_link, "")
+            if !link.is_empty() { follow_link(mut s, link, mut cmds) }
+            else if s.sel is .None || !s.press_normal { type_here(mut s, mut cmds) }
+        }
+        .Drop => {
+            s.drag = .None
+            s.grab = .None
+            s.grab_link = ""
+        }
         .Insert { text } => {
             let body = s.vault.notes[ni].body.clone()
             let at = byte_at(body, s.editor_line, s.editor_col)
@@ -347,17 +414,6 @@ pub fn apply_ed(mut s: App, pane: u64, top: f32, move act: EdAct, mut cmds: ui.C
             let at = byte_at(body, line, p.ws + 3)
             s.vault.notes[ni].body = splice(body, at, at + 1, if p.kind == .TaskOpen { "x" } else { " " })
             let _ = s.dirty_notes.insert(ni)
-        }
-        .Follow { target } => {
-            if target.starts_with("http://") || target.starts_with("https://") || target.starts_with("mailto:") || target.starts_with("obsidian://") {
-                open_path_external(target)
-                s.status = "opened $target"
-            } else {
-                // `[[note#heading]]` opens the note; the heading part is not a title.
-                let cut: u64 = 0
-                while cut < target.len() && target.byte(cut) != '#' { cut += 1 }
-                cmds.send(Msg.JumpTitle { title: "${target[0..cut]}" })
-            }
         }
     }
     s.goal_x = -1.0

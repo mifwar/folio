@@ -49,10 +49,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             split_nodes: [SplitNode.Leaf { pane_id: 0 }],
             split_root: 0,
             dirty_notes: Set.new(),
+            conflicts: Set.new(),
             editor_line: body_start(start_body),
             editor_col: 0,
             sel: .None,
             drag: .None,
+            grab: .None,
+            grab_link: "",
+            press_normal: false,
             goal_x: -1.0,
             undo_open: false,
             vim_insert: false,
@@ -82,23 +86,48 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         }
 
         provide { ui.WindowHost } {
-            ui.app.run("folio", 1320.0, 840.0, move app, draw, { mut s, move msg, mut cmds =>
-                let pid = active_pane_id(s)
-                let was = (pid, active_note_idx(s), s.editor_line, s.editor_col)
-                let is_ed = msg is .Ed { .. }
-                update(mut s, move msg, mut cmds)
-                settle(mut s, was, is_ed, mut cmds)
-            })
+            // `ui.app.run` exits without a word when the window closes; asking lets Quit save first.
+            let win = ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1320.0, h: 840.0 }, close: .Ask } }
+            let r = ui.app.Runner.open<ui.app.Main, Msg>()
+            defer r.close()
+            r.set_quit_policy(.Ask)
+            while r.next(
+                mut app,
+                { s, mut sh =>
+                    sh.window_with(ui.app.MAIN, "folio", win)
+                    sh.on_close(Msg.Quit)
+                    sh.on_quit(Msg.Quit)
+                    if has_autosave_work(s) { sh.every("autosave", std.time.seconds(2), Msg.AutoSave) }
+                },
+                { _w, s, mut v => draw(s, mut v) },
+                { mut s, move msg, mut cmds =>
+                    if msg is .AutoSave {
+                        // Skips `settle`: a timer must not disturb the selection or keyboard focus.
+                        autosave(mut s)
+                        return
+                    }
+                    if act_on_selection(mut s, msg, mut cmds) { return }
+                    let pid = active_pane_id(s)
+                    let was = (pid, active_note_idx(s), s.editor_line, s.editor_col)
+                    let path = if was.1 < s.vault.notes.len() { s.vault.notes[was.1].rel_path.clone() } else { "" }
+                    let is_ed = msg is .Ed { .. }
+                    update(mut s, move msg, mut cmds)
+                    settle(mut s, was, path, is_ed, mut cmds)
+                },
+            ) {
+                if r.has_open_error(ui.app.MAIN) { return 2 }
+            }
+            0
         }
     }
 }
 
 /// Keeps caret, scroll and focus coherent after any message, whichever handler ran.
-priv fn settle(mut s: App, was: (u64, u64, u64, u64), is_ed: bool, mut cmds: ui.Cmds<Msg>) {
+priv fn settle(mut s: App, was: (u64, u64, u64, u64), was_path: str, is_ed: bool, mut cmds: ui.Cmds<Msg>) {
     let pid = active_pane_id(s)
     let ni = active_note_idx(s)
-    if pid == was.0 && ni != was.1 && ni < s.vault.notes.len() {
-        // Another note opened in this pane: start at its first real line, scrolled to the top.
+    if pid == was.0 && ni != was.1 && ni < s.vault.notes.len() && s.vault.notes[ni].rel_path != was_path {
+        // Another note opened in this pane (a reload only renumbers the same one): start at its first real line, scrolled to the top.
         s.editor_line = body_start(s.vault.notes[ni].body)
         s.editor_col = 0
         s.sel = .None
@@ -308,6 +337,13 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             let ni = active_note_idx(s)
             if ni >= s.vault.notes.len() { return }
             if clipboard_paste() is .Some(cb) {
+                if !cb.is_empty() && cb != s.vim_yank && !cb.ends_with("\n") {
+                    // Not a whole-line yank: goes in after (P: at) the caret, as in Vim.
+                    if !above { s.editor_col = utf8_next(active_line_text(s), s.editor_col) }
+                    for _ in 0..cnt { run_op(mut s, .Paste, false) }
+                    clamp_caret(mut s)
+                    return
+                }
                 if !cb.is_empty() { s.vim_yank = move cb }
             }
             push_undo(mut s, ni)
@@ -769,7 +805,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
         }
         Msg.Reload => {
             let rt0 = std.perf.now_ns()
-            s.vault = load_vault(s.vault.root)
+            if !reload_vault(mut s) { return }
             s.bookmarks = load_bookmarks(s.vault.root)
             s.keys = load_key_config(s.home)
             s.theme = s.keys.theme.clone()
@@ -779,8 +815,9 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             let ms = (std.perf.now_ns() - rt0) / 1000000
             s.status = "reloaded ${s.vault.notes.len()} notes + config in ${ms}ms"
         }
+        Msg.AutoSave => { autosave(mut s) }
         Msg.Quit => {
-            cmds.quit()
+            quit_app(mut s, mut cmds)
         }
     }
 }

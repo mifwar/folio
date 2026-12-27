@@ -65,21 +65,9 @@ pub fn apply_line_range_op(
 pub fn save_active_note(mut s: App) -> bool needs { std.sys.Fs } {
     let ni = active_note_idx(s)
     if ni >= s.vault.notes.len() { return false }
-    let abs = s.vault.notes[ni].abs_path.clone()
-    let body = s.vault.notes[ni].body.clone()
-    let ok = try {
-        std.sys.write_text(abs, body)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-    }
-    if ok {
-        let _ = s.dirty_notes.remove(ni)
-        s.status = "\"${s.vault.notes[ni].rel_path}\" written"
-    } else {
-        s.status = "E212: save failed"
-    }
-    ok
+    if !save_note(mut s, ni, false) { return false }
+    s.status = "\"${s.vault.notes[ni].rel_path}\" written"
+    true
 }
 
 pub fn create_blank_note(mut s: App, pane: u64) {
@@ -97,6 +85,7 @@ pub fn create_blank_note(mut s: App, pane: u64) {
         title: title.clone(),
         folder: "00 Quick Notes",
         body: "# $title\n\n",
+        disk: .None,
         links: [],
         tags: [],
         backlinks: [],
@@ -115,7 +104,7 @@ pub fn create_blank_note(mut s: App, pane: u64) {
     s.vim_insert = false
     s.show_help = false
     clamp_caret(mut s)
-    s.status = "created $title (⌘S or :w to save)"
+    s.status = "created $title"
 }
 
 pub fn open_path_external(path: str) needs { std.sys.Process } {
@@ -136,6 +125,11 @@ pub fn handle_ex_command(
 ) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     if raw_cmd == "w" {
         let _ = save_active_note(mut s)
+    } else if raw_cmd == "w!" {
+        let ni = active_note_idx(s)
+        if ni < s.vault.notes.len() && save_note(mut s, ni, true) { s.status = "\"${s.vault.notes[ni].rel_path}\" written" }
+    } else if raw_cmd == "e!" {
+        load_theirs(mut s)
     } else if raw_cmd == "q!" {
         cmds.quit()
     } else if raw_cmd == "q" {
@@ -146,10 +140,10 @@ pub fn handle_ex_command(
         } else if live_pane_ids(s).len() > 1 {
             close_pane_at(mut s, pid)
         } else {
-            cmds.quit()
+            quit_app(mut s, mut cmds)
         }
     } else if raw_cmd == "wq" || raw_cmd == "x" {
-        let _ = save_active_note(mut s)
+        if !save_active_note(mut s) { return }
         let pid = active_pane_id(s)
         let p_tabs = if pid < s.panes.len() { s.panes[pid].tabs.len() } else { 0 }
         if p_tabs > 1 {
@@ -158,10 +152,10 @@ pub fn handle_ex_command(
         } else if live_pane_ids(s).len() > 1 {
             close_pane_at(mut s, pid)
         } else {
-            cmds.quit()
+            quit_app(mut s, mut cmds)
         }
     } else if raw_cmd == "e" || raw_cmd == "reload" {
-        s.vault = load_vault(s.vault.root)
+        if !reload_vault(mut s) { return }
         s.keys = load_key_config(s.home)
         s.theme = s.keys.theme.clone()
         s.status = "reloaded vault & config"

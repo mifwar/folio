@@ -76,13 +76,7 @@ pub fn open_daily_note(mut s: App) needs { std.sys.Fs, std.sys.Process } {
         .None => "---\ndate: $today\n---\n\n# $today\n\n- [ ] \n"
     }
 
-    let _ = try {
-        std.sys.Fs.make_dir_all("${s.vault.root}/02 Areas/Tasks/Daily")?
-        std.sys.write_text(abs.clone(), body.clone())?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-    }
+    let _ = try { std.sys.Fs.make_dir_all("${s.vault.root}/02 Areas/Tasks/Daily")? }
 
     let new_idx = s.vault.notes.len()
     s.vault.notes.push(Note {
@@ -91,6 +85,7 @@ pub fn open_daily_note(mut s: App) needs { std.sys.Fs, std.sys.Process } {
         title: today.clone(),
         folder: "02 Areas",
         body: move body,
+        disk: .None,
         links: [],
         tags: [],
         backlinks: [],
@@ -104,7 +99,8 @@ pub fn open_daily_note(mut s: App) needs { std.sys.Fs, std.sys.Process } {
     s.focus = .Editor
     s.editor_line = 0
     clamp_caret(mut s)
-    s.status = "created daily note $today"
+    let _ = s.dirty_notes.insert(new_idx)
+    if save_note(mut s, new_idx, false) { s.status = "created daily note $today" }
 }
 
 pub fn create_zk_note(mut s: App) needs { std.sys.Fs, std.sys.Process } {
@@ -119,6 +115,7 @@ pub fn create_zk_note(mut s: App) needs { std.sys.Fs, std.sys.Process } {
         title: stamp.clone(),
         folder: "00 Quick Notes",
         body: move body,
+        disk: .None,
         links: [],
         tags: [],
         backlinks: [],
@@ -133,7 +130,7 @@ pub fn create_zk_note(mut s: App) needs { std.sys.Fs, std.sys.Process } {
     s.focus = .Editor
     s.editor_line = 0
     clamp_caret(mut s)
-    s.status = "created ZK note $stamp (⌘S or :w to save)"
+    s.status = "created ZK note $stamp"
 }
 
 pub fn open_homepage(mut s: App) {
@@ -167,12 +164,13 @@ pub fn rename_active_note(mut s: App, new_title_raw: str) needs { std.sys.Fs } {
     let dir = dir_of_rel(old_rel)
     let new_rel = if dir.is_empty() { "$new_title.md" } else { "$dir/$new_title.md" }
     let new_abs = "${s.vault.root}/$new_rel"
-    let body = s.vault.notes[ni].body.clone()
+    if s.dirty_notes.contains(ni) && !save_note(mut s, ni, false) { return }
     let ok = try {
-        std.sys.write_text(new_abs.clone(), body)?
-        if old_abs != new_abs {
-            let _ = try std.sys.Fs.remove(old_abs)
+        if std.sys.Fs.exists(new_abs)? {
+            s.status = "\"$new_title\" already exists here, not renamed"
+            return
         }
+        std.sys.Fs.rename(old_abs, new_abs)?
         true
     } catch {
         std.sys.IoError { .. } => false
@@ -181,7 +179,6 @@ pub fn rename_active_note(mut s: App, new_title_raw: str) needs { std.sys.Fs } {
         s.vault.notes[ni].title = new_title.clone()
         s.vault.notes[ni].rel_path = move new_rel
         s.vault.notes[ni].abs_path = move new_abs
-        let _ = s.dirty_notes.remove(ni)
         s.status = "renamed to $new_title"
     } else {
         s.status = "rename failed"
