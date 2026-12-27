@@ -1,6 +1,6 @@
 namespace folio
 
-priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cmd_mode: bool, keys: KeyConfig) {
+priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cmd_mode: bool, keys: KeyConfig, editing: bool) {
     let none = ui.Mods {}
     let shift = ui.Mods { shift: true }
     let ctrl = ui.Mods { ctrl: true }
@@ -39,8 +39,11 @@ priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cm
     v.key(.Char { ch: ']' }, cmd_shift, Msg.CycleTab { delta: 1 })
 
     // Always-on navigation & native macOS commands
-    v.key(.Down, none, Msg.StepCurrentPane { delta: 1 })
-    v.key(.Up, none, Msg.StepCurrentPane { delta: -1 })
+    // The editor binds its own up/down: they follow wrapped rows, which only its layout knows.
+    if !editing {
+        v.key(.Down, none, Msg.StepCurrentPane { delta: 1 })
+        v.key(.Up, none, Msg.StepCurrentPane { delta: -1 })
+    }
     v.key(.Enter, none, Msg.ActivateCurrent)
     v.key(.Escape, none, Msg.EscapeAction)
     v.key(.Char { ch: 'k' }, cmd, Msg.FocusSearch)
@@ -72,8 +75,10 @@ priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cm
     if vim_mode && !typing {
         v.key(.Char { ch: ':' }, shift, Msg.EnterCmdMode)
         v.key(.Char { ch: ':' }, none, Msg.EnterCmdMode)
-        v.key(.Char { ch: keys.move_down }, none, Msg.StepCurrentPane { delta: 1 })
-        v.key(.Char { ch: keys.move_up }, none, Msg.StepCurrentPane { delta: -1 })
+        if !editing {
+            v.key(.Char { ch: keys.move_down }, none, Msg.StepCurrentPane { delta: 1 })
+            v.key(.Char { ch: keys.move_up }, none, Msg.StepCurrentPane { delta: -1 })
+        }
         v.key(.Char { ch: 'g' }, none, Msg.VimOp { op: 'g' })
         v.key(.Char { ch: 'G' }, shift, Msg.JumpEdge { bottom: true })
         v.key(.Char { ch: 'd' }, none, Msg.VimOp { op: 'd' })
@@ -122,7 +127,8 @@ priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cm
 }
 
 fn draw(s: App, mut v: ui.View<Msg>) {
-    bind_shortcuts(mut v, s.vim_mode, s.vim_insert, s.cmd_mode, s.keys)
+    let editing = s.focus == .Editor && !s.show_help && !s.show_graph
+    bind_shortcuts(mut v, s.vim_mode, s.vim_insert, s.cmd_mode, s.keys, editing)
     let p = palette(s.theme)
     let cur_ni = active_note_idx(s)
     let cur_vm = active_view_mode(s)
@@ -578,7 +584,10 @@ fn draw(s: App, mut v: ui.View<Msg>) {
             } else {
                 let can_close = live_pane_ids(s).len() > 1
                 v.row("panes_area", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-                    draw_split_tree(mut v, s, s.split_root, can_close, p)
+                    let m = measure_metrics(mut v)
+                    let area_w = v.width() - sb_w - in_w
+                    let area_h = v.height() - 70.0
+                    draw_split_tree(mut v, s, s.split_root, can_close, p, m, area_w, area_h)
                 }
             }
 

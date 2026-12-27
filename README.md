@@ -8,7 +8,7 @@ Indexes 700+ Markdown notes, `[[wikilinks]]`, backlinks, and YAML tags in ~50 ms
 
 - **Native Metal GPU UI** (`pkg/ui` + `pkg/ui/app`) with native Retina SF Symbols, spring-gliding `Preview | Split | Edit` segmented control, smooth accordion folder transitions, and 6 colorschemes
 - **Collapsible folder tree** with continuous 1 px tree connectors, PARA quick filters, and live search (`/` or `⌘K`) with inline yellow highlight badges
-- **Rich Markdown Preview** with YAML frontmatter stripping, clickable `[[wikilinks]]`, inline `**bold**`, `` `code` ``, `[links](url)`, zebra-striped GFM tables (including wikilinks inside cells), and click-to-edit lines
+- **Live Preview editing**: click anywhere in the rendered note and type; only the caret's line shows its markdown syntax. Collapsed YAML frontmatter, clickable `[[wikilinks]]`, inline `**bold**`, `` `code` ``, `[links](url)`, zebra-striped GFM tables (including wikilinks inside cells), clickable task checkboxes, and list continuation on Enter
 - **Rex-style unlimited N-pane splits & multi-tab** (`⌘D` split right, `Ctrl+d` split down, draggable 5 px resize handles, `⇧⌘W` close pane, `⌘T`/`⌘W` tabs, `Ctrl+h`/`Ctrl+l`/`Tab` pane focus ring, `z` Zen zoom)
 - **Modal Vim editing** with GPU-animated blinking caret, Normal/Insert modes, `jk` escape sequence, count prefixes (`5j`, `3dd`, `2yy`, `4x`, `12G`), operator-motions (`dj`, `dk`, `yj`, `cj`, `dw`, `cw`, `d$`, `c$`, `dG`), undo (`u`), and Ex command bar (`:w`, `:q`, `:wq`, `:vsp`, `:hsp`, `:cs <theme>`, `:<line>`)
 - **Custom config & keybindings** at `~/.config/folio/keybindings.conf` (hot-reload with `r` / `⌘R`)

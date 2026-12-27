@@ -18,6 +18,12 @@ pub struct EditorPane {
     pub tabs: Vec<u64>
     pub active_tab: u64
     pub view_mode: ViewMode
+    /// Scroll offset in points; `follow` keeps the caret visible until the user scrolls away.
+    pub top: f32
+    pub follow: bool
+    /// Caret remembered while another pane is active.
+    pub line: u64
+    pub col: u64
 }
 
 pub enum Msg {
@@ -46,9 +52,7 @@ pub enum Msg {
     SetFolder { folder: str }
     CycleFolder { delta: i64 }
     JumpTitle { title: str }
-    EditLine { note_idx: u64, line_idx: u64, text: str }
-    EditActiveField { note_idx: u64, line_idx: u64, change: ui.FieldChange }
-    StartInlineEdit { pane: u64, note_idx: u64, line_idx: u64 }
+    Ed { pane: u64, top: f32, act: EdAct }
     EnterInsert { after_new_line: bool }
     InsertLineAbove
     DeleteChar
@@ -59,7 +63,6 @@ pub enum Msg {
     UndoNote
     EnterCmdMode
     SetCmdBuf { text: str }
-    AppendLine { note_idx: u64 }
     SaveNote
     ToggleVim
     ToggleTheme
@@ -100,10 +103,16 @@ pub struct App {
     pub split_nodes: Vec<SplitNode>
     pub split_root: u64
     pub dirty_notes: Set<u64>
-    pub inline_edit_line: Option<u64>
     pub editor_line: u64
     pub editor_col: u64
-    pub cur_field: ui.TextField
+    /// Selection anchor (line, col); the caret is the other end.
+    pub sel: Option<(u64, u64)>
+    /// Where a mouse drag started, while the button is down.
+    pub drag: Option<(f32, f32)>
+    /// Column x kept across Up/Down, or -1.
+    pub goal_x: f32
+    /// True while consecutive typing still belongs to the last undo step.
+    pub undo_open: bool
     pub vim_insert: bool
     pub vim_count: u64
     pub vim_pending: str
@@ -161,13 +170,26 @@ priv fn push_undo(mut s: App, note_idx: u64) {
     }
 }
 
-priv fn editor_field_id(s: App, pane_id: u64, mode: ViewMode, note_idx: u64, line_idx: u64) -> ui.Id {
-    let base = pane_ui_id(s, pane_id)
-    match mode {
-        .Preview => base.child("sc_p_$pane_id").child("sc_p_col_$pane_id").child("il_${pane_id}_${note_idx}_$line_idx")
-        .Edit => base.child("sc_e_$pane_id").child("ed_${pane_id}_${note_idx}_$line_idx").child("ef_${pane_id}_${note_idx}_$line_idx")
-        .Split => base.child("sp_$pane_id").child("sp_e_$pane_id").child("ed_${pane_id}_${note_idx}_$line_idx").child("ef_${pane_id}_${note_idx}_$line_idx")
+pub fn editor_id(s: App, pane_id: u64) -> ui.Id {
+    pane_ui_id(s, pane_id).child("edrow_$pane_id").child("doc_$pane_id").child("cap_col").child("cap_row").child("cap")
+}
+
+pub fn new_pane(idx: u64, mode: ViewMode, body: str) -> EditorPane {
+    EditorPane { tabs: [idx], active_tab: 0, view_mode: mode, top: 0.0, follow: false, line: body_start(body), col: 0 }
+}
+
+/// Makes `pid` the active pane, saving the old pane's caret and restoring its own.
+pub fn activate_pane(mut s: App, pid: u64) {
+    if pid >= s.panes.len() || pid == s.active_pane { return }
+    if s.active_pane < s.panes.len() {
+        s.panes[s.active_pane].line = s.editor_line
+        s.panes[s.active_pane].col = s.editor_col
     }
+    s.active_pane = pid
+    s.editor_line = s.panes[pid].line
+    s.editor_col = s.panes[pid].col
+    s.sel = .None
+    clamp_caret(mut s)
 }
 
 priv fn active_view_mode(s: App) -> ViewMode {
@@ -232,17 +254,12 @@ priv fn clamp_normal_col(col: u64, len: u64) -> u64 {
     if col >= len { len - 1 } else { col }
 }
 
-priv fn sync_cur_field(mut s: App) {
+priv fn clamp_caret(mut s: App) {
+    let lines = note_line_count(s, active_note_idx(s))
+    if lines > 0 && s.editor_line >= lines { s.editor_line = lines - 1 }
     let txt = active_line_text(s)
-    if s.cur_field.value != txt {
-        s.cur_field.set(txt)
-    }
-    if s.vim_insert {
-        if s.editor_col > txt.len() { s.editor_col = txt.len() }
-    } else {
-        s.editor_col = clamp_normal_col(s.editor_col, txt.len())
-    }
-    s.cur_field.select(s.editor_col, s.editor_col)
+    let col = if s.vim_insert { s.editor_col } else { clamp_normal_col(s.editor_col, txt.len()) }
+    s.editor_col = utf8_floor(txt, col)
 }
 
 priv fn is_word_byte(b: u8) -> bool {
@@ -349,12 +366,3 @@ priv fn truncate_crumb(s: str, max_len: u64) -> str {
     let tail: str = "${s[start..s.len()]}"
     "…$tail"
 }
-
-
-priv fn inline_field_id(s: App, pane_id: u64, note_idx: u64, line_idx: u64) -> ui.Id {
-    pane_ui_id(s, pane_id)
-        .child("sc_p_$pane_id")
-        .child("sc_p_col_$pane_id")
-        .child("il_${pane_id}_${note_idx}_$line_idx")
-}
-

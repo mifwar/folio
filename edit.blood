@@ -1,0 +1,386 @@
+namespace folio
+
+// Text editing for the live editor. Offsets are (line, byte column) into the raw note body.
+
+@derive(Copy, std.Eq)
+pub enum EdOp {
+    Left
+    Right
+    WordLeft
+    WordRight
+    LineStart
+    LineEnd
+    DocStart
+    DocEnd
+    Back
+    BackWord
+    BackLine
+    Del
+    Enter
+    Indent
+    Outdent
+    Paste
+    Copy
+    Cut
+    All
+    Undo
+}
+
+pub enum EdAct {
+    /// Caret placed by layout (click, drag, Up/Down). `goal` >= 0 keeps the column across Up/Down.
+    Place { line: u64, col: u64, ext: bool, goal: f32 }
+    /// Mouse press: like `Place`, and remembers where a drag would start.
+    Press { line: u64, col: u64, ext: bool, x: f32, y: f32 }
+    Word { line: u64, col: u64 }
+    Release
+    Insert { text: str }
+    Op { op: EdOp, ext: bool }
+    Toggle { line: u64 }
+    Follow { target: str }
+    Scroll
+}
+
+pub fn byte_at(body: str, line: u64, col: u64) -> u64 {
+    let at: u64 = 0
+    let ln: u64 = 0
+    while ln < line && at < body.len() {
+        if body.byte(at) == '\n' { ln += 1 }
+        at += 1
+    }
+    let want = at + col
+    if want > body.len() { body.len() } else { want }
+}
+
+pub fn pos_of(body: str, at: u64) -> (u64, u64) {
+    let line: u64 = 0
+    let start: u64 = 0
+    for i in 0..at { if body.byte(i) == '\n' { line += 1; start = i + 1 } }
+    (line, at - start)
+}
+
+pub fn splice(body: str, a: u64, b: u64, text: str) -> str {
+    let pre: str = "${body[0..a]}"
+    let suf: str = "${body[b..body.len()]}"
+    "$pre$text$suf"
+}
+
+priv fn word_left(s: str, col: u64) -> u64 {
+    let c = col
+    while c > 0 && s.byte(c - 1) < 0x80u8 && !is_word_byte(s.byte(c - 1)) { c -= 1 }
+    while c > 0 && (s.byte(c - 1) >= 0x80u8 || is_word_byte(s.byte(c - 1))) { c -= 1 }
+    c
+}
+
+priv fn word_right(s: str, col: u64) -> u64 {
+    let c = col
+    while c < s.len() && s.byte(c) < 0x80u8 && !is_word_byte(s.byte(c)) { c += 1 }
+    while c < s.len() && (s.byte(c) >= 0x80u8 || is_word_byte(s.byte(c))) { c += 1 }
+    c
+}
+
+/// What Enter inserts at `col` of `ln`, or `.None` when it should instead end an empty list item.
+pub fn enter_text(ln: str, col: u64) -> Option<str> {
+    let p = line_prefix(ln)
+    let ws: str = "${ln[0..p.ws]}"
+    if col < p.end || p.kind == .Body || p.kind == .H1 || p.kind == .H2 || p.kind == .H3 {
+        return if col >= p.ws { .Some("\n$ws") } else { .Some("\n") }
+    }
+    if ln[p.end..ln.len()].trim().is_empty() { return .None }
+    if p.kind == .TaskOpen || p.kind == .TaskDone { return .Some("\n$ws- [ ] ") }
+    if p.kind == .Num {
+        let num = parse_line_num(ln[p.ws..p.end - 2]) ?? 0
+        let tail: str = "${ln[p.end - 2..p.end]}"
+        return .Some("\n$ws${num + 1}$tail")
+    }
+    let mark: str = "${ln[p.ws..p.end]}"
+    .Some("\n$ws$mark")
+}
+
+/// Selection as ordered byte offsets, `.None` when nothing is selected.
+priv fn sel_range(s: App, body: str) -> Option<(u64, u64)> {
+    let .Some(an) = s.sel else { return .None }
+    let a = byte_at(body, an.0, an.1)
+    let b = byte_at(body, s.editor_line, s.editor_col)
+    if a == b { return .None }
+    if a < b { .Some((a, b)) } else { .Some((b, a)) }
+}
+
+/// Single write path for typed edits: one undo step per run of typing.
+priv fn write_range(mut s: App, ni: u64, a: u64, b: u64, text: str) {
+    if !s.undo_open {
+        push_undo(mut s, ni)
+        s.undo_open = true
+    }
+    let next = splice(s.vault.notes[ni].body, a, b, text)
+    let at = pos_of(next, a + text.len())
+    s.vault.notes[ni].body = move next
+    let _ = s.dirty_notes.insert(ni)
+    s.editor_line = at.0
+    s.editor_col = at.1
+    s.sel = .None
+}
+
+priv fn caret_to(mut s: App, line: u64, col: u64, ext: bool) {
+    if ext {
+        if s.sel is .None { s.sel = .Some((s.editor_line, s.editor_col)) }
+    } else {
+        s.sel = .None
+    }
+    s.editor_line = line
+    s.editor_col = col
+    s.undo_open = false
+}
+
+priv fn op_target(body: str, ln: str, line: u64, col: u64, op: EdOp) -> (u64, u64) {
+    let at = byte_at(body, line, col)
+    match op {
+        .Left | .Back => if col > 0 { (line, utf8_floor(ln, col - 1)) } else if at > 0 { pos_of(body, prev_line_end(body, at)) } else { (line, col) }
+        .Right | .Del => if col < ln.len() { (line, utf8_next(ln, col)) } else if at < body.len() { (line + 1, 0u64) } else { (line, col) }
+        .WordLeft | .BackWord => if col > 0 { (line, word_left(ln, col)) } else { op_target(body, ln, line, col, .Left) }
+        .WordRight => if col < ln.len() { (line, word_right(ln, col)) } else { op_target(body, ln, line, col, .Right) }
+        .LineStart => {
+            let p = line_prefix(ln)
+            if col > p.end { (line, p.end) } else { (line, 0u64) }
+        }
+        .BackLine => (line, 0u64)
+        .LineEnd => (line, ln.len())
+        .DocStart => (0u64, 0u64)
+        .DocEnd => pos_of(body, body.len())
+        _ => (line, col)
+    }
+}
+
+/// Offset of the end of the line before the one starting at `at` (skips a CRLF pair).
+priv fn prev_line_end(body: str, at: u64) -> u64 {
+    let e = at - 1
+    if e > 0 && body.byte(e - 1) == '\r' { e - 1 } else { e }
+}
+
+pub fn run_op(mut s: App, op: EdOp, ext: bool) needs { std.sys.Process } {
+    let ni = active_note_idx(s)
+    let body = s.vault.notes[ni].body.clone()
+    let ln = active_line_text(s)
+    let line = s.editor_line
+    let col = if s.editor_col < ln.len() { utf8_floor(ln, s.editor_col) } else { ln.len() }
+    let picked = sel_range(s, body)
+    let at = byte_at(body, line, col)
+    match op {
+        .Back | .BackWord | .BackLine | .Del => {
+            if picked is .Some(r) {
+                write_range(mut s, ni, r.0, r.1, "")
+                return
+            }
+            let to = op_target(body, ln, line, col, op)
+            let b = byte_at(body, to.0, to.1)
+            if b < at { write_range(mut s, ni, b, at, "") }
+            if b > at { write_range(mut s, ni, at, b, "") }
+        }
+        .Enter => {
+            if picked is .Some(r) {
+                write_range(mut s, ni, r.0, r.1, "\n")
+                return
+            }
+            let zone = line_contexts(split_lines_exact(body))[line].zone
+            s.undo_open = false
+            if zone != .Text {
+                write_range(mut s, ni, at, at, "\n")
+            } else if enter_text(ln, col) is .Some(t) {
+                write_range(mut s, ni, at, at, t)
+            } else {
+                write_range(mut s, ni, at - col, at - col + ln.len(), "")
+            }
+        }
+        .Indent | .Outdent => {
+            let lo = if s.sel is .Some(an) { if an.0 < line { an.0 } else { line } } else { line }
+            let hi = if s.sel is .Some(an) { if an.0 > line { an.0 } else { line } } else { line }
+            let keep = s.sel
+            s.undo_open = false
+            for l in lo..(hi + 1) {
+                let start = byte_at(s.vault.notes[ni].body, l, 0)
+                if op == .Indent {
+                    write_range(mut s, ni, start, start, "\t")
+                } else {
+                    let cur = s.vault.notes[ni].body.clone()
+                    let cut: u64 = 0
+                    if start < cur.len() && cur.byte(start) == '\t' { cut = 1 }
+                    else { while cut < 2 && start + cut < cur.len() && cur.byte(start + cut) == ' ' { cut += 1 } }
+                    if cut > 0 { write_range(mut s, ni, start, start + cut, "") }
+                }
+            }
+            let now = split_lines_exact(s.vault.notes[ni].body)[line].len()
+            s.editor_line = line
+            let moved = if now >= ln.len() { col + (now - ln.len()) } else if col > ln.len() - now { col - (ln.len() - now) } else { 0 }
+            s.editor_col = moved
+            s.sel = keep
+        }
+        .Copy | .Cut => {
+            if picked is .Some(r) {
+                clipboard_copy(body[r.0..r.1])
+                if op == .Cut { write_range(mut s, ni, r.0, r.1, "") }
+            }
+        }
+        .Paste => {
+            if clipboard_paste() is .Some(t) {
+                s.undo_open = false
+                let r = picked ?? (at, at)
+                write_range(mut s, ni, r.0, r.1, t)
+                s.undo_open = false
+            }
+        }
+        .All => {
+            let e = pos_of(body, body.len())
+            s.sel = .Some((0, 0))
+            s.editor_line = e.0
+            s.editor_col = e.1
+        }
+        .Undo => undo_note(mut s)
+        _ => {
+            // Plain Left/Right with a selection collapses to its edge.
+            if !ext && (op == .Left || op == .Right) && picked is .Some(r) {
+                let e = pos_of(body, if op == .Left { r.0 } else { r.1 })
+                caret_to(mut s, e.0, e.1, false)
+                return
+            }
+            let to = op_target(body, ln, line, col, op)
+            caret_to(mut s, to.0, to.1, ext)
+        }
+    }
+}
+
+pub fn undo_note(mut s: App) {
+    let ni = active_note_idx(s)
+    if ni >= s.vault.notes.len() || s.undo_note != ni || s.undo_stack.len() == 0 {
+        s.status = "nothing to undo"
+        return
+    }
+    let prev = s.undo_stack.get_cloned(s.undo_stack.len() - 1) ?? ""
+    let _ = try s.undo_stack.pop()
+    s.vault.notes[ni].body = move prev
+    let _ = s.dirty_notes.insert(ni)
+    s.sel = .None
+    s.undo_open = false
+    clamp_caret(mut s)
+    s.status = "undone"
+}
+
+/// Starts typing at the caret in the active pane.
+pub fn enter_insert(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.focus = .Editor
+    s.vim_insert = true
+    s.undo_open = false
+    s.sel = .None
+    clamp_caret(mut s)
+    cmds.focus(editor_id(s, active_pane_id(s)))
+}
+
+pub fn leave_insert(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.vim_insert = false
+    s.undo_open = false
+    s.sel = .None
+    s.drag = .None
+    cmds.focus(ui.Id.none())
+}
+
+pub fn apply_ed(mut s: App, pane: u64, top: f32, move act: EdAct, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process } {
+    if pane >= s.panes.len() { return }
+    s.panes[pane].top = top
+    if act is .Scroll {
+        s.panes[pane].follow = false
+        return
+    }
+    if s.active_pane != pane { activate_pane(mut s, pane) }
+    s.focus = .Editor
+    let ni = active_note_idx(s)
+    if ni >= s.vault.notes.len() { return }
+    match move act {
+        .Scroll => {}
+        .Place { line, col, ext, goal } => {
+            caret_to(mut s, line, col, ext)
+            s.goal_x = goal
+            return
+        }
+        .Press { line, col, ext, x, y } => {
+            caret_to(mut s, line, col, ext)
+            s.vim_insert = true
+            s.drag = .Some((x, y))
+            cmds.focus(editor_id(s, pane))
+        }
+        .Word { line, col } => {
+            caret_to(mut s, line, col, false)
+            let ln = active_line_text(s)
+            let a = col
+            while a > 0 && (ln.byte(a - 1) >= 0x80u8 || is_word_byte(ln.byte(a - 1))) { a -= 1 }
+            let b = word_right(ln, a)
+            s.sel = .Some((line, a))
+            s.editor_col = if b > col { b } else { col }
+            s.vim_insert = true
+            cmds.focus(editor_id(s, pane))
+        }
+        .Release => { s.drag = .None }
+        .Insert { text } => {
+            let body = s.vault.notes[ni].body.clone()
+            let at = byte_at(body, s.editor_line, s.editor_col)
+            let fresh = !s.undo_open
+            let r = sel_range(s, body) ?? (at, at)
+            write_range(mut s, ni, r.0, r.1, text)
+            // `jk` typed in one run leaves INSERT, as in the user's vimrc.
+            let seq = s.keys.escape_seq.clone()
+            if s.vim_mode && !fresh && seq.len() == 2 && s.editor_col >= 2 {
+                let ln = active_line_text(s)
+                if ln.is_char_boundary(s.editor_col - 2) && ln[s.editor_col - 2..s.editor_col] == seq {
+                    let e = byte_at(s.vault.notes[ni].body, s.editor_line, s.editor_col)
+                    write_range(mut s, ni, e - 2, e, "")
+                    leave_insert(mut s, mut cmds)
+                    clamp_caret(mut s)
+                    s.status = "NORMAL ($seq)"
+                }
+            }
+        }
+        .Op { op, ext } => { run_op(mut s, op, ext) }
+        .Toggle { line } => {
+            let body = s.vault.notes[ni].body.clone()
+            let lines = split_lines_exact(body)
+            if line >= lines.len() { return }
+            let p = line_prefix(lines[line])
+            if p.kind != .TaskOpen && p.kind != .TaskDone { return }
+            push_undo(mut s, ni)
+            let at = byte_at(body, line, p.ws + 3)
+            s.vault.notes[ni].body = splice(body, at, at + 1, if p.kind == .TaskOpen { "x" } else { " " })
+            let _ = s.dirty_notes.insert(ni)
+        }
+        .Follow { target } => {
+            if target.starts_with("http://") || target.starts_with("https://") || target.starts_with("mailto:") || target.starts_with("obsidian://") {
+                open_path_external(target)
+                s.status = "opened $target"
+            } else {
+                // `[[note#heading]]` opens the note; the heading part is not a title.
+                let cut: u64 = 0
+                while cut < target.len() && target.byte(cut) != '#' { cut += 1 }
+                cmds.send(Msg.JumpTitle { title: "${target[0..cut]}" })
+            }
+        }
+    }
+    s.goal_x = -1.0
+}
+
+test "offsets round-trip and splice joins lines" {
+    let body = "ab\ncdé\n\nx"
+    for at in [0u64, 2, 3, 5, 8, 9, 10] {
+        let p = pos_of(body, at)
+        assert(byte_at(body, p.0, p.1) == at)
+    }
+    assert(splice(body, 2, 3, "") == "abcdé\n\nx")
+    assert(op_target(body, "cdé", 1, 0, .Back) == (0u64, 2u64))
+    assert(op_target(body, "cdé", 1, 4, .Left) == (1u64, 2u64))
+    assert(op_target(body, "cdé", 1, 4, .Right) == (2u64, 0u64))
+    assert(op_target("a\r\nb", "b", 1, 0, .Back) == (0u64, 1u64))
+}
+
+test "Enter continues lists and ends an empty item" {
+    assert(enter_text("- one", 5) == .Some("\n- "))
+    assert(enter_text("\t- [x] done", 11) == .Some("\n\t- [ ] "))
+    assert(enter_text("9. nine", 7) == .Some("\n10. "))
+    assert(enter_text("- ", 2) == .None)
+    assert(enter_text("# title", 7) == .Some("\n"))
+    assert(enter_text("plain", 2) == .Some("\n"))
+}

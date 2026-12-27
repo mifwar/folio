@@ -57,7 +57,7 @@ pub fn open_daily_note(mut s: App) needs { std.sys.Fs, std.sys.Process } {
             s.show_graph = false
             s.focus = .Editor
             s.editor_line = 0
-            sync_cur_field(mut s)
+            clamp_caret(mut s)
             s.status = "opened daily note $today"
             return
         }
@@ -103,7 +103,7 @@ pub fn open_daily_note(mut s: App) needs { std.sys.Fs, std.sys.Process } {
     s.show_graph = false
     s.focus = .Editor
     s.editor_line = 0
-    sync_cur_field(mut s)
+    clamp_caret(mut s)
     s.status = "created daily note $today"
 }
 
@@ -132,7 +132,7 @@ pub fn create_zk_note(mut s: App) needs { std.sys.Fs, std.sys.Process } {
     s.show_graph = false
     s.focus = .Editor
     s.editor_line = 0
-    sync_cur_field(mut s)
+    clamp_caret(mut s)
     s.status = "created ZK note $stamp (⌘S or :w to save)"
 }
 
@@ -143,7 +143,7 @@ pub fn open_homepage(mut s: App) {
         s.show_graph = false
         s.focus = .Editor
         s.editor_line = 0
-        sync_cur_field(mut s)
+        clamp_caret(mut s)
         s.status = "opened Home"
     }
 }

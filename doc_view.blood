@@ -1,0 +1,441 @@
+namespace folio
+
+pub fn measure_metrics(mut v: ui.View<Msg>) -> Metrics {
+    let ascii = " !\"#$$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    let w = Vec.filled<f32>(SLOTS * 128, 0.0)
+    for slot in 0..SLOTS {
+        let font = slot_font(slot)
+        for i in 0..ascii.len() {
+            w[slot * 128 + ascii.byte(i).to_u64()] = v.measure_text(ascii[i..i + 1], font)
+        }
+        w[slot * 128 + 9] = w[slot * 128 + 32] * 4.0
+    }
+    Metrics { w: move w }
+}
+
+pub fn slot_font(slot: u64) -> ui.Font {
+    let face = if slot == SLOT_BODY { ui.FACE_REGULAR } else if slot == SLOT_MONO { ui.FACE_MONO } else if slot == SLOT_BOLD { ui.FACE_SEMIBOLD } else { ui.FACE_BOLD }
+    ui.Font.sized(slot_pt(slot), face)
+}
+
+/// Host-measured x of `col` on `row`, matching exactly what the engine paints.
+priv fn exact_x(mut v: ui.View<Msg>, s: str, lay: LineLay, row: u64, col: u64) -> f32 {
+    let x: f32 = 0.0
+    let any = false
+    for f in lay.frags {
+        if f.row != row || f.cell != 0 { continue }
+        any = true
+        x += f.lead
+        let stop = if col < f.span.b { if col > f.span.a { col } else { f.span.a } } else { f.span.b }
+        if f.span.kind == .Space {
+            for i in f.span.a..stop { x += hang_unit(s, i) }
+        } else if stop > f.span.a {
+            x += v.measure_text(s[f.span.a..stop], slot_font(slot_for(lay.kind, f.span.kind)))
+        }
+        if col < f.span.b { return x }
+    }
+    if any { x } else { lay.hang }
+}
+
+priv fn key_op(key: ui.KeyIn, mods: ui.Mods) -> Option<EdOp> {
+    match key {
+        .Left => .Some(if mods.cmd { EdOp.LineStart } else if mods.opt { EdOp.WordLeft } else { EdOp.Left })
+        .Right => .Some(if mods.cmd { EdOp.LineEnd } else if mods.opt { EdOp.WordRight } else { EdOp.Right })
+        .Up => if mods.cmd { .Some(.DocStart) } else { .None }
+        .Down => if mods.cmd { .Some(.DocEnd) } else { .None }
+        .Home => .Some(.LineStart)
+        .End => .Some(.LineEnd)
+        .Backspace => .Some(if mods.cmd { EdOp.BackLine } else if mods.opt { EdOp.BackWord } else { EdOp.Back })
+        .Delete => .Some(.Del)
+        .Enter => if mods.cmd { .None } else { .Some(.Enter) }
+        .Tab => .Some(if mods.shift { EdOp.Outdent } else { EdOp.Indent })
+        .Char { ch } => {
+            if !mods.cmd || mods.shift || mods.ctrl || mods.opt { return .None }
+            if ch == 'v' { return .Some(.Paste) }
+            if ch == 'c' { return .Some(.Copy) }
+            if ch == 'x' { return .Some(.Cut) }
+            if ch == 'a' { return .Some(.All) }
+            if ch == 'z' { return .Some(.Undo) }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// The note body as one scrolling document. `editable` panes own the caret; the other half of
+/// Split view only follows it. The caret's line shows markdown syntax, all others are rendered.
+pub fn draw_doc(
+    mut v: ui.View<Msg>,
+    s: App,
+    pid: u64,
+    w: f32,
+    vh: f32,
+    raw: bool,
+    editable: bool,
+    p: Palette,
+    m: Metrics,
+) {
+    let pane = s.panes[pid]
+    let ni = pane_note_idx(pane)
+    let lines = split_lines_exact(s.vault.notes[ni].body)
+    let ctx = line_contexts(lines)
+    let focused = editable && s.focus == .Editor && s.active_pane == pid
+    let cur_line = if s.editor_line < lines.len() { s.editor_line } else { lines.len() - 1 }
+    let cur_col = utf8_floor(lines[cur_line], s.editor_col)
+    let caret: Option<u64> = if focused { .Some(cur_line) } else { .None }
+
+    let gutter: f32 = if raw { 44.0 } else { 0.0 }
+    let room = w - gutter - 16.0
+    let col_w = if !raw && room > 740.0 { 740.0 } else if room < 80.0 { 80.0 } else { room }
+    let left = gutter + (if raw { 0.0 } else { (room - col_w) * 0.5 })
+    let lays = layout_doc(lines, ctx, caret, raw, m, col_w)
+    let total = lays[lays.len() - 1].y + lays[lays.len() - 1].h
+
+    // Scroll position: the stored one, nudged so a moving caret stays visible.
+    let most = if total + 60.0 > vh { total + 60.0 - vh } else { 0.0 }
+    let top = pane.top
+    if !editable {
+        // Read-only half of Split: start at the same source line as the editor beside it.
+        let e_w = if w - 60.0 < 80.0 { 80.0 } else { w - 60.0 }
+        let e_lays = layout_doc(lines, ctx, .None, true, m, e_w)
+        let k: u64 = 0
+        while k + 1 < e_lays.len() && e_lays[k + 1].y <= pane.top { k += 1 }
+        top = lays[k].y
+    }
+    if focused && pane.follow {
+        let lay_y = lays[cur_line].y + lays[cur_line].pad + row_of(lays[cur_line], cur_col).to_f32() * lays[cur_line].row_h
+        let row_h = lays[cur_line].row_h
+        if lay_y - 24.0 < top { top = lay_y - 24.0 }
+        if lay_y + row_h + 24.0 > top + vh { top = lay_y + row_h + 24.0 - vh }
+    }
+    if top > most { top = most }
+    if top < 0.0 { top = 0.0 }
+
+    let ink = v.style(ui.Style { color: .Some(p.text), font: slot_font(SLOT_BODY) })
+    let st_done = v.style(ui.Style { color: .Some(p.overlay), font: slot_font(SLOT_BODY) })
+    let st_quote = v.style(ui.Style { color: .Some(p.subtext), font: slot_font(SLOT_BODY) })
+    let st_bold = v.style(ui.Style { color: .Some(p.text), font: slot_font(SLOT_BOLD) })
+    let st_mono = v.style(ui.Style { color: .Some(p.text), font: slot_font(SLOT_MONO) })
+    let st_mono_dim = v.style(ui.Style { color: .Some(p.overlay), font: slot_font(SLOT_MONO) })
+    let st_code_ln = v.style(ui.Style { color: .Some(p.green), font: slot_font(SLOT_MONO) })
+    let st_code = v.style(ui.Style { bg: .Some(p.crust), radius: 3.0, color: .Some(p.green), font: slot_font(SLOT_MONO) })
+    let st_bullet = v.style(ui.Style { color: .Some(p.overlay), font: slot_font(SLOT_BOLD) })
+    let st_code_bg = v.style(ui.Style { bg: .Some(p.crust) })
+    let st_hr = v.style(ui.Style { bg: .Some(p.surface1) })
+    let st_quote_bar = v.style(ui.Style { bg: .Some(p.surface2), radius: 1.0 })
+    let st_cell = v.style(ui.Style { bg: .Some(p.base), border: .Some(p.surface0), border_w: 1.0 })
+    let st_cell_hdr = v.style(ui.Style { bg: .Some(p.mantle), border: .Some(p.surface0), border_w: 1.0 })
+    let st_sel = v.style(ui.Style { bg: .Some(p.surface2.with_alpha(0.65)) })
+    let st_hit = v.style(ui.Style { bg: .Some(p.yellow.with_alpha(0.35)), radius: 2.0 })
+    let st_caret = v.style(ui.Style { bg: .Some(if s.vim_insert { p.peach } else { p.lavender }), radius: 1.0 })
+    let st_block = v.style(ui.Style { bg: .Some(p.lavender.with_alpha(0.45)), radius: 2.0 })
+    let st_cur_ln = v.style(ui.Style { bg: .Some(p.surface0.with_alpha(0.45)), radius: 4.0 })
+    let st_lno = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.aligned(11.0, ui.FACE_TABULAR_MONO, ui.TextAlign.Right) })
+    let st_thumb = v.style(ui.Style { bg: .Some(p.surface1), radius: 3.0 })
+    let st_cap = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()), caret_ink: .Some(ui.Color.clear()), font: slot_font(SLOT_BODY) })
+    let st_clip = v.style(ui.Style { clip_children: true })
+
+    let first: u64 = 0
+    while first + 1 < lays.len() && lays[first].y + lays[first].h <= top { first += 1 }
+    let end = first
+    while end < lays.len() && lays[end].y < top + vh { end += 1 }
+    let q = s.query.trim()
+
+    let sel: Option<(u64, u64, u64, u64)> = if focused && s.sel is .Some(an) {
+        if an.0 < cur_line || (an.0 == cur_line && an.1 < cur_col) { .Some((an.0, an.1, cur_line, cur_col)) }
+        else { .Some((cur_line, cur_col, an.0, an.1)) }
+    } else { .None }
+
+    let key = if editable { "doc_$pid" } else { "docr_$pid" }
+    let typing = focused && s.vim_insert
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: vh }, style: st_clip }) { mut v =>
+    v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+        v.list("ls", ui.Box { w: .Fixed { pt: w - 8.0 }, h: .Fixed { pt: vh } }, ui.ListAt { first: first, end: end, anchor: first, top: lays[first].y - top, sticky: .None, count: lays.len() }) { mut v =>
+            for i in first..end {
+                let lay = lays[i]
+                let ln = lines[i]
+                let on_caret = focused && i == cur_line
+                let caret_row = if on_caret { row_of(lay, cur_col) } else { 0 }
+                v.row("ln_$i", ui.Box { w: .Fill, h: .Fixed { pt: lay.h }, gap: 0.0 }) { mut v =>
+                    if raw && lay.h > 0.0 {
+                        v.text_box("no", "${i + 1}", .Fixed { pt: gutter - 12.0 }, .Fixed { pt: 20.0 }, st_lno)
+                        v.spacer("gp", .Fixed { pt: 12.0 }, .Fixed { pt: 1.0 })
+                    } else if left > 0.0 {
+                        v.spacer("gp", .Fixed { pt: left }, .Fixed { pt: 1.0 })
+                    }
+                    if lay.kind == .Hidden { return }
+                    if lay.kind == .Rule {
+                        v.col("hr", ui.Box { w: .Fixed { pt: col_w }, h: .Fixed { pt: lay.h }, justify: .Center }) { mut v =>
+                            v.rect("l", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
+                        }
+                        return
+                    }
+                    let is_table = lay.kind == .Table || lay.kind == .TableHead
+                    let line_bg = if lay.kind == .Code { st_code_bg } else if on_caret && !s.vim_insert { st_cur_ln } else { ui.StyleId.none() }
+                    for c in 0..lay.cells {
+                        let box_style = if lay.kind == .TableHead { st_cell_hdr } else if is_table { st_cell } else { line_bg }
+                        v.col("c$c", ui.Box { w: .Fixed { pt: lay.cell_w }, h: .Fixed { pt: lay.h }, gap: 0.0, style: box_style }) { mut v =>
+                            if lay.pad > 0.0 { v.spacer("pt", .Fixed { pt: 1.0 }, .Fixed { pt: lay.pad }) }
+                            let rows = if is_table { ((lay.h - lay.pad * 2.0) / lay.row_h + 0.5).to_u64() } else { lay.starts.len() }
+                            for r in 0..rows {
+                                v.stack("r$r", ui.Box { w: .Fill, h: .Fixed { pt: lay.row_h } }) { mut v =>
+                                    // Layer 1: search hits, then selection, behind the text.
+                                    if !is_table {
+                                        let r_a = lay.starts[r]
+                                        let r_b = if r + 1 < lay.starts.len() { lay.starts[r + 1] } else { ln.len() }
+                                        if !q.is_empty() && find_icase(ln, q) is .Some(at) {
+                                            draw_range(mut v, "hit", ln, lay, r, r_a, r_b, at, at + q.len(), false, st_hit)
+                                        }
+                                        if sel is .Some(z) && i >= z.0 && i <= z.2 {
+                                            let a = if i == z.0 { z.1 } else { 0 }
+                                            let b = if i == z.2 { z.3 } else { ln.len() }
+                                            draw_range(mut v, "sel", ln, lay, r, r_a, r_b, a, b, i < z.2 && r + 1 == lay.starts.len(), st_sel)
+                                        }
+                                    }
+                                    v.row("t", ui.Box { w: .Fill, h: .Fill, gap: 0.0, align: .Center }) { mut v =>
+                                        let first_frag = true
+                                        for fi in 0..lay.frags.len() {
+                                            let f = lay.frags[fi]
+                                            if f.row != r || f.cell != c { continue }
+                                            let lead = f.lead
+                                            if first_frag && r == 0 && !on_caret && lay.hang > lay.indent && !is_table && lay.kind != .Code {
+                                                // Rendered list / quote marker sits in the hanging indent.
+                                                let glyph = marker_glyph(ln, lay.kind)
+                                                if lay.indent > 0.0 { v.spacer("in", .Fixed { pt: lay.indent }, .Fixed { pt: 1.0 }) }
+                                                draw_marker(mut v, lay, glyph, st_bullet, st_quote_bar, p)
+                                                lead = 0.0
+                                            }
+                                            first_frag = false
+                                            if lead > 0.0 { v.spacer("s$fi", .Fixed { pt: lead }, .Fixed { pt: 1.0 }) }
+                                            if f.span.kind == .Space {
+                                                let sw: f32 = 0.0
+                                                for b in f.span.a..f.span.b { sw += hang_unit(ln, b) }
+                                                v.spacer("w$fi", .Fixed { pt: sw }, .Fixed { pt: 1.0 })
+                                                continue
+                                            }
+                                            let st = match lay.kind {
+                                                .H1 | .H2 | .H3 => {
+                                                    let hc = if f.span.kind == .Mark { p.overlay } else if f.span.kind == .Wiki || f.span.kind == .Url { p.sapphire } else if lay.kind == .H1 { p.lavender } else if lay.kind == .H2 { p.peach } else { p.sapphire }
+                                                    v.style(ui.Style { color: .Some(hc), font: slot_font(slot_for(lay.kind, .Plain)) })
+                                                }
+                                                .Raw => if f.span.kind == .Mark { st_mono_dim } else { raw_style(mut v, ln, ctx[i].zone, p, st_mono) }
+                                                .Code => if f.span.kind == .Mark { st_mono_dim } else { st_code_ln }
+                                                _ => match f.span.kind {
+                                                    .Bold => st_bold
+                                                    .Code => st_code
+                                                    .Mark => st_done
+                                                    .Wiki | .Url => v.style(ui.Style { color: .Some(p.sapphire), hover_color: .Some(p.lavender), font: slot_font(slot_for(lay.kind, .Plain)) })
+                                                    _ => if lay.kind == .TaskDone { st_done } else if lay.kind == .Quote { st_quote } else if lay.kind == .TableHead { st_bold } else { ink }
+                                                }
+                                            }
+                                            v.text("f$fi", ln[f.span.a..f.span.b], st)
+                                        }
+                                        if first_frag && r == 0 && !on_caret && lay.hang > lay.indent && !is_table && lay.kind != .Code {
+                                            if lay.indent > 0.0 { v.spacer("in", .Fixed { pt: lay.indent }, .Fixed { pt: 1.0 }) }
+                                            draw_marker(mut v, lay, marker_glyph(ln, lay.kind), st_bullet, st_quote_bar, p)
+                                        }
+                                    }
+                                    if on_caret && r == caret_row {
+                                        let x = exact_x(mut v, ln, lay, r, cur_col)
+                                        let ch = lay.row_h - 5.0
+                                        if s.vim_insert {
+                                            v.row("caret", ui.Box { w: .Fill, h: .Fill, gap: 0.0, align: .Center }) { mut v =>
+                                                if x > 1.0 { v.spacer("x", .Fixed { pt: x - 1.0 }, .Fixed { pt: 1.0 }) }
+                                                v.rect("bar", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: ch }, style: st_caret })
+                                            }
+                                        } else {
+                                            let x2 = exact_x(mut v, ln, lay, r, utf8_next(ln, cur_col))
+                                            v.row("caret", ui.Box { w: .Fill, h: .Fill, gap: 0.0, align: .Center }) { mut v =>
+                                                if x > 0.0 { v.spacer("x", .Fixed { pt: x }, .Fixed { pt: 1.0 }) }
+                                                v.rect("bar", ui.Box { w: .Fixed { pt: if x2 > x + 3.0 { x2 - x } else { 8.0 } }, h: .Fixed { pt: ch }, style: st_block })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Scroll position indicator.
+        v.col("sbar", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: vh }, gap: 0.0 }) { mut v =>
+            if most > 0.0 {
+                let share = vh * vh / (vh + most)
+                let th = if share < 28.0 { 28.0 } else { share }
+                let ty = (vh - th) * (top / most)
+                if ty > 0.0 { v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: ty }) }
+                v.rect("thumb", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: th }, style: st_thumb })
+            }
+        }
+    }
+    // An empty 8pt field riding on the caret owns the keyboard: macOS only offers the emoji
+    // picker, dead keys, dictation and CJK input to a real field. Its handler sees keys first.
+    if editable {
+        let c_lay = lays[cur_line]
+        let c_row = row_of(c_lay, cur_col)
+        let cy = c_lay.y + c_lay.pad + c_row.to_f32() * c_lay.row_h - top
+        let cx = if typing { left + exact_x(mut v, lines[cur_line], c_lay, c_row, cur_col) } else { 0.0 }
+        v.col("cap_col", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: clamp_top(cy, vh - 24.0) + 0.5 })
+            v.row("cap_row", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 0.0 }) { mut v =>
+                v.spacer("x", .Fixed { pt: cx + 0.5 }, .Fixed { pt: 1.0 })
+                v.field("cap", "", "", ui.FieldSpec { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 20.0 }, style: st_cap }, { move t =>
+                    Msg.Ed { pane: pid, top: top, act: .Insert { text: move t } }
+                })
+                v.on_input { move e =>
+                    match e.kind {
+                        .Text { text } => {
+                            if !typing || e.mods.cmd || e.mods.ctrl { return .Pass }
+                            .Send(Msg.Ed { pane: pid, top: top, act: .Insert { text: text.clone() } })
+                        }
+                        .Key { key, repeat: _ } => {
+                            if !typing { return .Pass }
+                            if key == .Space && !e.mods.cmd && !e.mods.ctrl {
+                                return .Send(Msg.Ed { pane: pid, top: top, act: .Insert { text: " " } })
+                            }
+                            if (key == .Up || key == .Down) && !e.mods.cmd {
+                                let goal = if s.goal_x >= 0.0 { s.goal_x } else { est_x(lines[cur_line], lays[cur_line], cur_col, m) }
+                                let to = step_row(lines, ctx, lays, cur_line, cur_col, goal, key == .Down, raw, m, col_w)
+                                return .Send(Msg.Ed { pane: pid, top: top, act: .Place { line: to.0, col: to.1, ext: e.mods.shift, goal: goal } })
+                            }
+                            if key == .PageUp || key == .PageDown {
+                                let by = if key == .PageDown { vh * 0.9 } else { vh * -0.9 }
+                                return .Send(Msg.Ed { pane: pid, top: clamp_top(top + by, most), act: .Scroll })
+                            }
+                            if key_op(key, e.mods) is .Some(op) {
+                                return .Send(Msg.Ed { pane: pid, top: top, act: .Op { op: op, ext: e.mods.shift } })
+                            }
+                            .Pass
+                        }
+                        _ => .Pass
+                    }
+                }
+            }
+        }
+    }
+    }
+
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dx: _, dy, precise: _ } => .Send(Msg.Ed { pane: pid, top: clamp_top((if editable { top } else { pane.top }) + dy, most), act: .Scroll })
+            .Down { button, clicks } => {
+                if !editable || button != .Left { return .Pass }
+                let y = e.y + top
+                let li = first
+                while li + 1 < lays.len() && lays[li + 1].y <= y { li += 1 }
+                let lay = lays[li]
+                let x = e.x - left
+                if y > total {
+                    let z = lines.len() - 1
+                    return .Send(Msg.Ed { pane: pid, top: top, act: .Press { line: z, col: lines[z].len(), ext: e.mods.shift, x: e.x, y: e.y } })
+                }
+                let ry = (y - lay.y - lay.pad) / lay.row_h
+                let row = if ry < 0.0 { 0u64 } else { ry.to_u64() }
+                let rows = if lay.cells > 1 { row + 1 } else { lay.starts.len() }
+                let r = if row < rows { row } else { rows - 1 }
+                let cell = if lay.cells > 1 && x > 0.0 { std.num.min((x / lay.cell_w).to_u64(), lay.cells - 1) } else { 0u64 }
+                let shown_active = focused && li == cur_line
+                if !shown_active && (lay.kind == .TaskOpen || lay.kind == .TaskDone) && r == 0 && x >= lay.indent && x < lay.hang - 4.0 {
+                    return .Send(Msg.Ed { pane: pid, top: top, act: .Toggle { line: li } })
+                }
+                let hit = hit_row(lines[li], lay, cell, r, x - cell.to_f32() * lay.cell_w, m)
+                if hit.link is .Some(l) {
+                    if hit.on_text && (!shown_active || e.mods.cmd) {
+                        return .Send(Msg.Ed { pane: pid, top: top, act: .Follow { target: "${lines[li][l.la..l.lb]}" } })
+                    }
+                }
+                if clicks == 2u32 { return .Send(Msg.Ed { pane: pid, top: top, act: .Word { line: li, col: hit.col } }) }
+                .Send(Msg.Ed { pane: pid, top: top, act: .Press { line: li, col: hit.col, ext: e.mods.shift, x: e.x, y: e.y } })
+            }
+            .Move => {
+                let .Some(d) = s.drag else { return .Pass }
+                if !focused { return .Pass }
+                // The clicked line re-renders with its syntax; ignore jitter so a click never selects.
+                let far = (e.x - d.0) * (e.x - d.0) + (e.y - d.1) * (e.y - d.1)
+                if s.sel is .None && far < 25.0 { return .Take }
+                let y = if e.y + top < 0.0 { 0.0 } else { e.y + top }
+                let li: u64 = 0
+                while li + 1 < lays.len() && lays[li + 1].y <= y { li += 1 }
+                let lay = lays[li]
+                let ry = (y - lay.y - lay.pad) / lay.row_h
+                let row = if ry < 0.0 { 0u64 } else { ry.to_u64() }
+                let r = if row < lay.starts.len() { row } else { lay.starts.len() - 1 }
+                let hit = hit_row(lines[li], lay, 0, r, e.x - left, m)
+                .Send(Msg.Ed { pane: pid, top: top, act: .Place { line: li, col: hit.col, ext: true, goal: -1.0 } })
+            }
+            .Up { button: _ } => if s.drag is .Some(_) { .Send(Msg.Ed { pane: pid, top: top, act: .Release }) } else { .Pass }
+            .Cancel => .Send(Msg.Ed { pane: pid, top: top, act: .Release })
+            _ => .Pass
+        }
+    }
+
+    // NORMAL-mode j/k walk wrapped rows (`nnoremap j gj`). Counts and operators stay line-wise.
+    if focused && !s.vim_insert && !s.cmd_mode {
+        let none = ui.Mods {}
+        for down in [true, false] {
+            let key = ui.KeyIn.Char { ch: if down { s.keys.move_down } else { s.keys.move_up } }
+            let arrow = if down { ui.KeyIn.Down } else { ui.KeyIn.Up }
+            if s.vim_count == 0 && s.vim_pending.is_empty() {
+                let goal = if s.goal_x >= 0.0 { s.goal_x } else { est_x(lines[cur_line], lays[cur_line], cur_col, m) }
+                let to = step_row(lines, ctx, lays, cur_line, cur_col, goal, down, raw, m, col_w)
+                if s.vim_mode { v.key(key, none, Msg.Ed { pane: pid, top: top, act: .Place { line: to.0, col: to.1, ext: false, goal: goal } }) }
+                v.key(arrow, none, Msg.Ed { pane: pid, top: top, act: .Place { line: to.0, col: to.1, ext: false, goal: goal } })
+            } else {
+                let delta: i64 = if down { 1 } else { -1 }
+                v.key(key, none, Msg.StepCurrentPane { delta: delta })
+                v.key(arrow, none, Msg.StepCurrentPane { delta: delta })
+            }
+        }
+    }
+}
+
+priv fn clamp_top(t: f32, most: f32) -> f32 {
+    if t < 0.0 { 0.0 } else if t > most { most } else { t }
+}
+
+priv fn marker_glyph(ln: str, kind: LineKind) -> str {
+    if kind == .Num {
+        let pre = line_prefix(ln)
+        return "${ln[pre.ws..pre.end - 1]}"
+    }
+    "•"
+}
+
+priv fn draw_marker(mut v: ui.View<Msg>, lay: LineLay, glyph: str, st: ui.StyleId, st_bar: ui.StyleId, p: Palette) {
+    let room = lay.hang - lay.indent
+    v.row("mk", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: lay.row_h }, gap: 0.0, align: .Center }) { mut v =>
+        match lay.kind {
+            .Quote => v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: st_bar })
+            .TaskOpen => v.system_symbol("box", "square", 18.0, 15.0, 1, .Color { color: p.overlay })
+            .TaskDone => v.system_symbol("box", "checkmark.square.fill", 18.0, 15.0, 1, .Color { color: p.lavender })
+            _ => v.text("b", glyph, st)
+        }
+    }
+}
+
+priv fn raw_style(mut v: ui.View<Msg>, ln: str, zone: Zone, p: Palette, plain: ui.StyleId) -> ui.StyleId {
+    let k = line_prefix(ln).kind
+    let t = ln.trim()
+    let color = if zone == .Code { p.green }
+        else if zone == .Front { p.peach }
+        else if k == .H1 || k == .H2 || k == .H3 { p.sapphire }
+        else if t.contains("%%") { p.overlay }
+        else if k == .Bullet || k == .TaskOpen || k == .TaskDone || k == .Num { p.lavender }
+        else { return plain }
+    v.style(ui.Style { color: .Some(color), font: slot_font(SLOT_MONO) })
+}
+
+/// Tints source range `[a, b)` where it crosses visual row `r`; `tail` marks a selected newline.
+priv fn draw_range(mut v: ui.View<Msg>, key: str, ln: str, lay: LineLay, r: u64, r_a: u64, r_b: u64, a0: u64, b0: u64, tail: bool, st: ui.StyleId) {
+    let a = if a0 > r_a { a0 } else { r_a }
+    let b = if b0 < r_b { b0 } else { r_b }
+    if a > b || (a == b && !tail) { return }
+    let x1 = exact_x(mut v, ln, lay, r, a)
+    let x2 = exact_x(mut v, ln, lay, r, b) + (if tail { 6.0 } else { 0.0 })
+    if x2 <= x1 { return }
+    v.row(key, ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+        if x1 > 0.0 { v.spacer("x", .Fixed { pt: x1 }, .Fixed { pt: 1.0 }) }
+        v.rect("r", ui.Box { w: .Fixed { pt: x2 - x1 }, h: .Fill, style: st })
+    }
+}

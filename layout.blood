@@ -1,0 +1,690 @@
+namespace folio
+
+// Pure text layout for the live editor: markdown source -> wrapped visual rows whose
+// fragments are always slices of the source line, so any pixel maps back to a byte column.
+
+@derive(Copy, std.Eq)
+pub enum LineKind {
+    Body
+    H1
+    H2
+    H3
+    Bullet
+    TaskOpen
+    TaskDone
+    Num
+    Quote
+    Code
+    Rule
+    Table
+    TableHead
+    Raw
+    Hidden
+}
+
+@derive(Copy, std.Eq)
+pub enum SpanKind {
+    Plain
+    Bold
+    Code
+    Wiki
+    Url
+    Mark
+    Space
+}
+
+/// Source range `[a, b)`. `Mark` spans are syntax: hidden unless the caret is on the line.
+/// `la..lb` is the link target for `Wiki` / `Url`.
+@derive(Copy)
+pub struct Span {
+    pub a: u64
+    pub b: u64
+    pub kind: SpanKind
+    pub la: u64
+    pub lb: u64
+}
+
+/// One run of text on visual row `row` of `cell`, `lead` points after the previous run.
+@derive(Copy)
+pub struct Frag {
+    pub span: Span
+    pub cell: u64
+    pub row: u64
+    pub lead: f32
+}
+
+pub struct LineLay {
+    pub kind: LineKind
+    pub y: f32
+    pub h: f32
+    pub pad: f32
+    pub row_h: f32
+    pub indent: f32
+    pub hang: f32
+    pub cells: u64
+    pub cell_w: f32
+    /// Source column each visual row starts at (single-cell lines only).
+    pub starts: Vec<u64>
+    pub frags: Vec<Frag>
+}
+
+pub struct Prefix {
+    pub kind: LineKind
+    /// Leading whitespace length, then marker end (content start).
+    pub ws: u64
+    pub end: u64
+}
+
+/// ASCII advance widths, `SLOTS` fonts x 128.
+pub struct Metrics {
+    pub w: Vec<f32>
+}
+
+pub const SLOT_BODY: u64 = 0
+pub const SLOT_BOLD: u64 = 1
+pub const SLOT_MONO: u64 = 2
+pub const SLOT_H1: u64 = 3
+pub const SLOT_H2: u64 = 4
+pub const SLOT_H3: u64 = 5
+pub const SLOTS: u64 = 6
+
+pub fn slot_pt(slot: u64) -> f32 {
+    if slot == SLOT_H1 { return 24.0 }
+    if slot == SLOT_H2 { return 19.0 }
+    if slot == SLOT_H3 { return 16.0 }
+    if slot == SLOT_MONO { return 12.5 }
+    14.5
+}
+
+pub fn slot_for(kind: LineKind, sk: SpanKind) -> u64 {
+    match kind {
+        .H1 => SLOT_H1
+        .H2 => SLOT_H2
+        .H3 => SLOT_H3
+        .Raw | .Code => SLOT_MONO
+        .TableHead => if sk == .Code { SLOT_MONO } else { SLOT_BOLD }
+        _ => if sk == .Bold { SLOT_BOLD } else if sk == .Code { SLOT_MONO } else { SLOT_BODY }
+    }
+}
+
+// ponytail: non-ASCII widths are estimated (1em wide scripts/emoji, 0.6em otherwise). They only
+// steer wrapping and click hit-testing; the caret itself is placed with host-measured text.
+pub fn char_w(m: Metrics, slot: u64, cp: u32) -> f32 {
+    if cp < 128u32 { return m.w[slot * 128 + cp.to_u64()] }
+    if cp >= 0x1100u32 { slot_pt(slot) } else { slot_pt(slot) * 0.6 }
+}
+
+priv fn cp_at(s: str, i: u64) -> u32 {
+    if s.byte(i) < 0x80u8 { s.byte(i).to_u32() } else { std.text.decode_char(s, i).c }
+}
+
+priv fn span(a: u64, b: u64, kind: SpanKind) -> Span {
+    Span { a: a, b: b, kind: kind, la: 0, lb: 0 }
+}
+
+pub fn line_prefix(s: str) -> Prefix {
+    let n = s.len()
+    let ws: u64 = 0
+    while ws < n && (s.byte(ws) == ' ' || s.byte(ws) == '\t') { ws += 1 }
+    let t = s[ws..n]
+    if ws == 0 {
+        if t.starts_with("# ") { return Prefix { kind: .H1, ws: 0, end: 2 } }
+        if t.starts_with("## ") { return Prefix { kind: .H2, ws: 0, end: 3 } }
+        let h: u64 = 0
+        while h < n && s.byte(h) == '#' { h += 1 }
+        if h >= 3 && h <= 6 && h < n && s.byte(h) == ' ' { return Prefix { kind: .H3, ws: 0, end: h + 1 } }
+    }
+    if t.starts_with("- [ ] ") { return Prefix { kind: .TaskOpen, ws: ws, end: ws + 6 } }
+    if t.starts_with("- [x] ") || t.starts_with("- [X] ") { return Prefix { kind: .TaskDone, ws: ws, end: ws + 6 } }
+    if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") { return Prefix { kind: .Bullet, ws: ws, end: ws + 2 } }
+    if t.starts_with("> ") { return Prefix { kind: .Quote, ws: ws, end: ws + 2 } }
+    let d = ws
+    while d < n && s.byte(d) >= '0' && s.byte(d) <= '9' { d += 1 }
+    if d > ws && d - ws <= 4 && d + 1 < n && (s.byte(d) == '.' || s.byte(d) == ')') && s.byte(d + 1) == ' ' {
+        return Prefix { kind: .Num, ws: ws, end: d + 2 }
+    }
+    Prefix { kind: .Body, ws: ws, end: ws }
+}
+
+/// First index in `[from, to)` where `pat` starts, else `to`.
+priv fn find_in(s: str, pat: str, from: u64, to: u64) -> u64 {
+    let i = from
+    while i + pat.len() <= to {
+        let k: u64 = 0
+        while k < pat.len() && s.byte(i + k) == pat.byte(k) { k += 1 }
+        if k == pat.len() { return i }
+        i += 1
+    }
+    to
+}
+
+/// Splits `s[from..to]` into spans that cover every byte. `in_comment` carries `%% .. %%` across lines.
+pub fn inline_spans(s: str, from: u64, to: u64, mut in_comment: bool) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let i = from
+    let seg = from
+    while i < to {
+        if in_comment {
+            let e = find_in(s, "%%", i, to)
+            let stop = if e < to { e + 2 } else { to }
+            if e < to { in_comment = false }
+            out.push(span(i, stop, .Mark))
+            i = stop
+            seg = i
+            continue
+        }
+        let b = s.byte(i)
+        // Each arm finds [open, text_a, text_b, close) or leaves `close == i` when it does not match.
+        let ta = i
+        let tb = i
+        let close = i
+        let kind = SpanKind.Plain
+        let la: u64 = 0
+        let lb: u64 = 0
+        if b == '%' && i + 1 < to && s.byte(i + 1) == '%' {
+            if i > seg { out.push(span(seg, i, .Plain)) }
+            in_comment = true
+            out.push(span(i, i + 2, .Mark))
+            i += 2
+            seg = i
+            continue
+        } else if b == '`' {
+            let e = find_in(s, "`", i + 1, to)
+            if e < to && e > i + 1 { ta = i + 1; tb = e; close = e + 1; kind = .Code }
+        } else if b == '*' && i + 1 < to && s.byte(i + 1) == '*' {
+            let e = find_in(s, "**", i + 2, to)
+            if e < to && e > i + 2 {
+                if i > seg { out.push(span(seg, i, .Plain)) }
+                out.push(span(i, i + 2, .Mark))
+                // Links and code inside bold stay links and code.
+                let nested = false
+                for sp in inline_spans(s, i + 2, e, mut nested) {
+                    out.push(if sp.kind == .Plain { span(sp.a, sp.b, .Bold) } else { sp })
+                }
+                out.push(span(e, e + 2, .Mark))
+                i = e + 2
+                seg = i
+                continue
+            }
+        } else if b == '[' && i + 1 < to && s.byte(i + 1) == '[' {
+            let e = find_in(s, "]]", i + 2, to)
+            if e < to && e > i + 2 {
+                let pipe = find_in(s, "|", i + 2, e)
+                kind = .Wiki
+                la = i + 2
+                lb = pipe
+                tb = e
+                close = e + 2
+                if pipe < e && pipe + 1 < e {
+                    ta = pipe + 1
+                } else {
+                    // No alias: show the basename of `folder/note`.
+                    ta = i + 2
+                    tb = pipe
+                    for k in (i + 2)..pipe { if s.byte(k) == '/' && k + 1 < pipe { ta = k + 1 } }
+                }
+            }
+        } else if b == '[' {
+            let e = find_in(s, "](", i + 1, to)
+            let c = find_in(s, ")", e, to)
+            if e > i + 1 && c < to { ta = i + 1; tb = e; close = c + 1; kind = .Url; la = e + 2; lb = c }
+        } else if b == 'h' && (find_in(s, "https://", i, to) == i || find_in(s, "http://", i, to) == i) {
+            let e = i
+            while e < to && s.byte(e) != ' ' && s.byte(e) != '\t' && s.byte(e) != ')' && s.byte(e) != '>' && s.byte(e) != '|' { e += 1 }
+            ta = i
+            tb = e
+            close = e
+            kind = .Url
+            la = i
+            lb = e
+        }
+        if close == i {
+            i += 1
+            continue
+        }
+        if i > seg { out.push(span(seg, i, .Plain)) }
+        if ta > i { out.push(span(i, ta, .Mark)) }
+        out.push(Span { a: ta, b: tb, kind: kind, la: la, lb: lb })
+        if close > tb { out.push(span(tb, close, .Mark)) }
+        i = close
+        seg = i
+    }
+    if to > seg { out.push(span(seg, to, .Plain)) }
+    out
+}
+
+priv fn is_table_sep(s: str) -> bool {
+    if !s.starts_with("|") { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = b == '|' || b == '-' || b == ':' || b == ' ' || b == '\t'
+        if !ok { return false }
+    }
+    true
+}
+
+@derive(Copy)
+priv struct Glyph { at: u64, w: f32, span: u64, space: bool }
+
+/// Greedy word wrap of `spans` into `[x0, width)`; later rows start at `hang`.
+/// Appends fragments for `cell` and returns the source start of each visual row.
+priv fn wrap_spans(
+    s: str,
+    spans: Vec<Span>,
+    kind: LineKind,
+    m: Metrics,
+    x0: f32,
+    hang: f32,
+    content_at: u64,
+    width: f32,
+    cell: u64,
+    from: u64,
+    mut frags: Vec<Frag>,
+) -> Vec<u64> {
+    let gs: Vec<Glyph> = []
+    for si in 0..spans.len() {
+        let sp = spans[si]
+        let slot = slot_for(kind, sp.kind)
+        let i = sp.a
+        while i < sp.b {
+            let cp = cp_at(s, i)
+            let w = if sp.kind == .Space { hang_unit(s, i) } else { char_w(m, slot, cp) }
+            gs.push(Glyph { at: i, w: w, span: si, space: cp == ' ' || cp == '\t' })
+            i = utf8_next(s, i)
+        }
+    }
+    let starts: Vec<u64> = [from]
+    let row: u64 = 0
+    let row_from: u64 = 0
+    while row == 0 || row_from < gs.len() {
+        let x = if row == 0 { x0 } else { hang }
+        let start_x = x
+        let end = row_from
+        let brk = row_from
+        let jump: f32 = 0.0
+        let jump_at = gs.len()
+        while end < gs.len() {
+            if row == 0 && gs[end].at == content_at && x < hang {
+                jump = hang - x
+                jump_at = end
+                x = hang
+            }
+            if x + gs[end].w > width && !gs[end].space && end > row_from { break }
+            x += gs[end].w
+            if gs[end].space { brk = end + 1 }
+            end += 1
+        }
+        if end < gs.len() && brk > row_from { end = brk }
+        // Group glyphs of the same span into fragments.
+        let i = row_from
+        while i < end {
+            let j = i + 1
+            while j < end && gs[j].span == gs[i].span && j != jump_at { j += 1 }
+            let sp = spans[gs[i].span]
+            let b = if j < gs.len() && gs[j].span == gs[i].span { gs[j].at } else { sp.b }
+            let lead = (if i == row_from { start_x } else { 0.0 }) + (if i == jump_at { jump } else { 0.0 })
+            frags.push(Frag { span: Span { a: gs[i].at, b: b, ..sp }, cell: cell, row: row, lead: lead })
+            i = j
+        }
+        if end < gs.len() { starts.push(gs[end].at) }
+        row_from = end
+        row += 1
+    }
+    starts
+}
+
+pub const INDENT_PT: f32 = 24.0
+
+/// Width of one leading-whitespace byte: a tab is one level, two spaces are one level.
+priv fn hang_unit(s: str, i: u64) -> f32 {
+    if s.byte(i) == '\t' { INDENT_PT } else { INDENT_PT / 2.0 }
+}
+
+@derive(Copy, std.Eq)
+pub enum Zone {
+    Text
+    Fence
+    Code
+    Front
+}
+
+/// Lays out one source line. `active` = the caret is here, so syntax is shown.
+pub fn layout_line(s: str, zone: Zone, head: bool, in_comment0: bool, active: bool, raw: bool, m: Metrics, width: f32) -> LineLay {
+    let n = s.len()
+    let lay = LineLay {
+        kind: .Body, y: 0.0, h: 0.0, pad: 0.0, row_h: 23.0, indent: 0.0, hang: 0.0,
+        cells: 1, cell_w: width, starts: [0], frags: [],
+    }
+    if raw || zone == .Front || zone == .Fence || zone == .Code {
+        lay.kind = if raw || zone == .Front { LineKind.Raw } else { LineKind.Code }
+        lay.row_h = 20.0
+        lay.hang = if lay.kind == .Code { 12.0 } else { 0.0 }
+        if zone == .Front && !raw && !active {
+            lay.kind = .Hidden
+            return lay
+        }
+        let whole: Vec<Span> = [span(0, n, if zone == .Fence || zone == .Front { .Mark } else { .Plain })]
+        lay.starts = wrap_spans(s, whole, lay.kind, m, lay.hang, lay.hang, 0, width, 0, 0, mut lay.frags)
+        lay.h = lay.starts.len().to_f32() * lay.row_h
+        return lay
+    }
+    let t = s.trim()
+    if !active && (t == "---" || t == "***" || t == "___") {
+        lay.kind = .Rule
+        lay.h = 23.0
+        return lay
+    }
+    if !active && t.starts_with("|") && t.len() > 1 {
+        if is_table_sep(t) {
+            lay.kind = .Hidden
+            return lay
+        }
+        lay.kind = if head { .TableHead } else { .Table }
+        let bars: Vec<u64> = []
+        for i in 0..n { if s.byte(i) == '|' { bars.push(i) } }
+        let last = bars[bars.len() - 1]
+        let tail = s[last + 1..n].trim()
+        if !tail.is_empty() { bars.push(n) }
+        lay.cells = if bars.len() > 1 { bars.len() - 1 } else { 1 }
+        lay.cell_w = width / lay.cells.to_f32()
+        let rows: u64 = 1
+        for c in 0..(bars.len() - 1) {
+            let a = bars[c] + 1
+            let b = bars[c + 1]
+            while a < b && (s.byte(a) == ' ' || s.byte(a) == '\t') { a += 1 }
+            while b > a && (s.byte(b - 1) == ' ' || s.byte(b - 1) == '\t') { b -= 1 }
+            let ic = false
+            let shown: Vec<Span> = []
+            let all = inline_spans(s, a, b, mut ic)
+            for sp in all { if sp.kind != .Mark { shown.push(sp) } }
+            let st = wrap_spans(s, shown, lay.kind, m, 10.0, 10.0, a, lay.cell_w - 10.0, c, a, mut lay.frags)
+            if st.len() > rows { rows = st.len() }
+        }
+        lay.pad = 5.0
+        lay.row_h = 21.0
+        lay.h = rows.to_f32() * lay.row_h + 10.0
+        return lay
+    }
+
+    let pre = line_prefix(s)
+    lay.kind = pre.kind
+    for i in 0..pre.ws { lay.indent += hang_unit(s, i) }
+    if lay.indent > width * 0.5 { lay.indent = width * 0.5 }
+    lay.hang = match pre.kind {
+        .Bullet | .Num => lay.indent + 22.0
+        .TaskOpen | .TaskDone => lay.indent + 28.0
+        .Quote => lay.indent + 16.0
+        _ => lay.indent
+    }
+    if pre.kind == .H1 { lay.row_h = 34.0; lay.pad = 10.0 }
+    if pre.kind == .H2 { lay.row_h = 28.0; lay.pad = 12.0 }
+    if pre.kind == .H3 { lay.row_h = 25.0; lay.pad = 8.0 }
+
+    let ic = in_comment0
+    let spans: Vec<Span> = []
+    if active {
+        if pre.ws > 0 { spans.push(span(0, pre.ws, .Space)) }
+        if pre.end > pre.ws { spans.push(span(pre.ws, pre.end, .Mark)) }
+    }
+    let commented = in_comment0
+    let visible = false
+    let body = inline_spans(s, pre.end, n, mut ic)
+    for sp in body {
+        if sp.kind == .Mark && sp.b >= sp.a + 2 && s.byte(sp.a) == '%' { commented = true }
+        if active || sp.kind != .Mark { spans.push(sp) }
+        if sp.kind != .Mark && !s[sp.a..sp.b].trim().is_empty() { visible = true }
+    }
+    // A line that is nothing but `%% comment %%` (even as a bullet) disappears until edited.
+    if commented && !visible && !active {
+        lay.kind = .Hidden
+        return lay
+    }
+    let x0 = if active { 0.0 } else { lay.hang }
+    lay.starts = wrap_spans(s, spans, pre.kind, m, x0, lay.hang, pre.end, width, 0, 0, mut lay.frags)
+    lay.h = lay.pad + lay.starts.len().to_f32() * lay.row_h
+    lay
+}
+
+/// Per-line parser state, so one line can be laid out again as active without its neighbours.
+@derive(Copy)
+pub struct LineCtx {
+    pub zone: Zone
+    pub head: bool
+    pub comment: bool
+}
+
+pub fn line_contexts(lines: Vec<str>) -> Vec<LineCtx> {
+    let out: Vec<LineCtx> = []
+    let front_end = front_lines(lines)
+    let code = false
+    let comment = false
+    for i in 0..lines.len() {
+        let s = lines[i]
+        if i < front_end {
+            out.push(LineCtx { zone: .Front, head: false, comment: false })
+            continue
+        }
+        if !comment && s.trim().starts_with("```") {
+            code = !code
+            out.push(LineCtx { zone: .Fence, head: false, comment: false })
+            continue
+        }
+        if code {
+            out.push(LineCtx { zone: .Code, head: false, comment: false })
+            continue
+        }
+        let head = s.trim().starts_with("|") && i + 1 < lines.len() && is_table_sep(lines[i + 1].trim())
+        out.push(LineCtx { zone: .Text, head: head, comment: comment })
+        let _ = inline_spans(s, 0, s.len(), mut comment)
+    }
+    out
+}
+
+/// Number of lines taken by YAML frontmatter, both `---` fences included (0 when absent).
+pub fn front_lines(lines: Vec<str>) -> u64 {
+    if lines.len() < 2 || lines[0].trim() != "---" { return 0 }
+    for i in 1..lines.len() { if lines[i].trim() == "---" { return i + 1 } }
+    0
+}
+
+/// First line worth putting the caret on: past frontmatter and blank lines.
+pub fn body_start(body: str) -> u64 {
+    let lines = split_lines_exact(body)
+    let at = front_lines(lines)
+    for i in at..lines.len() { if !lines[i].trim().is_empty() { return i } }
+    if at < lines.len() { at } else { lines.len() - 1 }
+}
+
+// ponytail: lays out the whole note on every draw. Fine for notes up to a few thousand lines;
+// cache by (note, revision, width) if a huge file ever feels slow.
+pub fn layout_doc(lines: Vec<str>, ctx: Vec<LineCtx>, caret: Option<u64>, raw: bool, m: Metrics, width: f32) -> Vec<LineLay> {
+    let out: Vec<LineLay> = []
+    let y: f32 = 0.0
+    let in_front = if caret is .Some(c) { c < ctx.len() && ctx[c].zone == .Front } else { false }
+    for i in 0..lines.len() {
+        let active = caret == .Some(i) || (in_front && ctx[i].zone == .Front)
+        let lay = layout_line(lines[i], ctx[i].zone, ctx[i].head, ctx[i].comment, active, raw, m, width)
+        lay.y = y
+        y += lay.h
+        out.push(move lay)
+    }
+    out
+}
+
+/// Visual row holding source column `col`.
+pub fn row_of(lay: LineLay, col: u64) -> u64 {
+    let r: u64 = 0
+    for i in 0..lay.starts.len() { if lay.starts[i] <= col { r = i } }
+    r
+}
+
+priv fn run_w(s: str, a: u64, b: u64, slot: u64, m: Metrics) -> f32 {
+    let x: f32 = 0.0
+    let i = a
+    while i < b {
+        x += char_w(m, slot, cp_at(s, i))
+        i = utf8_next(s, i)
+    }
+    x
+}
+
+priv fn frag_w(s: str, lay: LineLay, f: Frag, to: u64, m: Metrics) -> f32 {
+    if f.span.kind == .Space {
+        let x: f32 = 0.0
+        for i in f.span.a..to { x += hang_unit(s, i) }
+        return x
+    }
+    run_w(s, f.span.a, to, slot_for(lay.kind, f.span.kind), m)
+}
+
+/// Estimated x of `col` on its row (used for vertical motion).
+pub fn est_x(s: str, lay: LineLay, col: u64, m: Metrics) -> f32 {
+    let row = row_of(lay, col)
+    let x: f32 = 0.0
+    let any = false
+    for f in lay.frags {
+        if f.row != row { continue }
+        any = true
+        x += f.lead
+        let stop = if col < f.span.b { if col > f.span.a { col } else { f.span.a } } else { f.span.b }
+        x += frag_w(s, lay, f, stop, m)
+        if col < f.span.b { return x }
+    }
+    if any { x } else { lay.hang }
+}
+
+pub struct Hit {
+    pub col: u64
+    pub on_text: bool
+    pub link: Option<Span>
+}
+
+/// Source column nearest to `x` on `row` of `cell`.
+pub fn hit_row(s: str, lay: LineLay, cell: u64, row: u64, x: f32, m: Metrics) -> Hit {
+    let at: f32 = 0.0
+    let last: u64 = if row < lay.starts.len() { lay.starts[row] } else { s.len() }
+    for f in lay.frags {
+        if f.row != row || f.cell != cell { continue }
+        at += f.lead
+        if x < at { return Hit { col: f.span.a, on_text: false, link: .None } }
+        let slot = slot_for(lay.kind, f.span.kind)
+        let i = f.span.a
+        while i < f.span.b {
+            let w = if f.span.kind == .Space { hang_unit(s, i) } else { char_w(m, slot, cp_at(s, i)) }
+            if x < at + w {
+                let link: Option<Span> = if f.span.kind == .Wiki || f.span.kind == .Url { .Some(f.span) } else { .None }
+                return Hit { col: if x < at + w * 0.5 { i } else { utf8_next(s, i) }, on_text: true, link: link }
+            }
+            at += w
+            i = utf8_next(s, i)
+        }
+        last = f.span.b
+    }
+    // Past the end of a wrapped row: stay on this row, not the start of the next one.
+    if row + 1 < lay.starts.len() && last >= lay.starts[row + 1] && last > lay.starts[row] {
+        last = utf8_floor(s, last - 1)
+    } else if cell + 1 >= lay.cells && row + 1 >= lay.starts.len() && lay.cells == 1 {
+        last = s.len()
+    }
+    Hit { col: last, on_text: false, link: .None }
+}
+
+/// Caret target one visual row up or down, keeping horizontal position `goal`.
+pub fn step_row(lines: Vec<str>, ctx: Vec<LineCtx>, lays: Vec<LineLay>, line: u64, col: u64, goal: f32, down: bool, raw: bool, m: Metrics, width: f32) -> (u64, u64) {
+    let row = row_of(lays[line], col)
+    if down && row + 1 < lays[line].starts.len() {
+        return (line, hit_row(lines[line], lays[line], 0, row + 1, goal, m).col)
+    }
+    if !down && row > 0 { return (line, hit_row(lines[line], lays[line], 0, row - 1, goal, m).col) }
+    if down && line + 1 >= lines.len() { return (line, col) }
+    if !down && line == 0 { return (line, col) }
+    let to = if down { line + 1 } else { line - 1 }
+    let lay = layout_line(lines[to], ctx[to].zone, ctx[to].head, ctx[to].comment, true, raw, m, width)
+    let r = if down { 0u64 } else { lay.starts.len() - 1 }
+    (to, hit_row(lines[to], lay, 0, r, goal, m).col)
+}
+
+priv fn test_metrics() -> Metrics {
+    // Every ASCII glyph is 10pt wide.
+    Metrics { w: Vec.filled<f32>(SLOTS * 128, 10.0) }
+}
+
+priv fn shown_text(s: str, lay: LineLay) -> str {
+    let out = ""
+    for f in lay.frags { if f.span.kind != .Space { out = "$out${s[f.span.a..f.span.b]}" } }
+    out
+}
+
+test "syntax is hidden on rendered lines and shown on the caret line" {
+    let m = test_metrics()
+    let s = "- **a** `b` [[x/y|z]] [l](http://u) [[p/q]]"
+    let idle = layout_line(s, .Text, false, false, false, false, m, 9000.0)
+    assert(shown_text(s, idle) == "a b z l q")
+    let live = layout_line(s, .Text, false, false, true, false, m, 9000.0)
+    assert(shown_text(s, live) == s)
+    let nested = "**[[x/y|z]]** | **t [l](http://u)**"
+    assert(shown_text(nested, layout_line(nested, .Text, false, false, false, false, m, 9000.0)) == "z | t l")
+}
+
+test "spans cover every byte in order, even for broken syntax" {
+    for s in ["**x", "[[a", "a `b", "[x](y", "héé **ü** 🏠 [[🏠 Home]]", "%%a%% b %%c", "", "h", "[[]]", "**[[a/b|c]] `d`** e", "**%%x**", "see https://a.b/c_d) ok"] {
+        let ic = false
+        let at: u64 = 0
+        let spans = inline_spans(s, 0, s.len(), mut ic)
+        for sp in spans {
+            assert(sp.a == at)
+            assert(sp.b > sp.a)
+            at = sp.b
+        }
+        assert(at == s.len())
+    }
+}
+
+test "wrapping breaks at words and every row maps back to source" {
+    let m = test_metrics()
+    let s = "aaa bbb ccc ddd"
+    let lay = layout_line(s, .Text, false, false, true, false, m, 80.0)
+    assert(lay.starts.len() == 2)
+    assert(lay.starts[1] == 8)
+    assert(row_of(lay, 7) == 0)
+    assert(row_of(lay, 8) == 1)
+    assert(hit_row(s, lay, 0, 1, 21.0, m).col == 10)
+    assert(row_of(lay, hit_row(s, lay, 0, 0, 999.0, m).col) == 0)
+    assert(hit_row(s, lay, 0, 1, 999.0, m).col == s.len())
+    let long = layout_line("aaaaaaaaaaaa", .Text, false, false, true, false, m, 50.0)
+    assert(long.starts.len() == 3)
+}
+
+test "clicking a rendered link finds its target and clicking bold lands in the source" {
+    let m = test_metrics()
+    let s = "x **bo** [[n|zz]]"
+    let lay = layout_line(s, .Text, false, false, false, false, m, 9000.0)
+    assert(hit_row(s, lay, 0, 0, 31.0, m).col == 5)
+    let .Some(l) = hit_row(s, lay, 0, 0, 52.0, m).link else { assert(false); return }
+    assert(s[l.la..l.lb] == "n")
+}
+
+test "frontmatter, comments and table separators collapse until the caret enters" {
+    let m = test_metrics()
+    let lines = split_lines_exact("---\ntags: [a]\n---\n- %%x%%\n| a | b |\n|---|---|\n| 1 | 2 |\n```\n# no\n```\nend")
+    let ctx = line_contexts(lines)
+    let idle = layout_doc(lines, ctx, .None, false, m, 400.0)
+    assert(idle[0].h == 0.0 && idle[1].h == 0.0 && idle[2].h == 0.0)
+    assert(idle[3].h == 0.0)
+    assert(idle[4].kind == .TableHead && idle[4].cells == 2)
+    assert(idle[5].h == 0.0)
+    assert(idle[6].kind == .Table)
+    assert(idle[8].kind == .Code)
+    let live = layout_doc(lines, ctx, .Some(1), false, m, 400.0)
+    assert(live[0].h > 0.0 && live[2].h > 0.0)
+    assert(body_start("---\na: 1\n---\n\n# T") == 4)
+}
+
+test "vertical motion walks visual rows and keeps the column" {
+    let m = test_metrics()
+    let lines = split_lines_exact("aaa bbb ccc\nxyz")
+    let ctx = line_contexts(lines)
+    let lays = layout_doc(lines, ctx, .Some(0), false, m, 80.0)
+    assert(step_row(lines, ctx, lays, 0, 2, 20.0, true, false, m, 80.0) == (0u64, 10u64))
+    assert(step_row(lines, ctx, lays, 0, 10, 20.0, true, false, m, 80.0) == (1u64, 2u64))
+}

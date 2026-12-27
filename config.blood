@@ -103,27 +103,6 @@ pub fn load_key_config(home: str) -> KeyConfig needs { std.sys.Fs } {
     cfg
 }
 
-/// Checks whether typing one character into `old_ln` produced `new_ln` with `seq` (e.g. "jk")
-/// right at the edit point. If so, returns `.Some(cleaned_line)` with `seq` stripped.
-pub fn match_escape_seq(old_ln: str, new_ln: str, seq: str) -> Option<str> {
-    if seq.len() != 2 { return .None }
-    if new_ln.len() != old_ln.len() + 1 { return .None }
-    let diff: u64 = 0
-    while diff < old_ln.len() && old_ln.byte(diff) == new_ln.byte(diff) {
-        diff += 1
-    }
-    if diff == 0 { return .None }
-    let start = diff - 1
-    let end = diff + 1
-    if end > new_ln.len() { return .None }
-    if new_ln[start..end] != seq { return .None }
-    let tail_old: str = "${old_ln[diff..old_ln.len()]}"
-    let tail_new: str = "${new_ln[end..new_ln.len()]}"
-    if tail_old != tail_new { return .None }
-    let pre: str = "${new_ln[0..start]}"
-    .Some("$pre$tail_new")
-}
-
 pub fn parse_line_num(s: str) -> Option<u64> {
     let t = s.trim()
     if t.is_empty() { return .None }
@@ -136,10 +115,7 @@ pub fn parse_line_num(s: str) -> Option<u64> {
     .Some(val)
 }
 
-test "jk escape sequence detection" {
-    assert(match_escape_seq("hello j", "hello jk", "jk") == .Some("hello "))
-    assert(match_escape_seq("hello", "hello j", "jk") == .None)
-    assert(match_escape_seq("abjcd", "abjkcd", "jk") == .Some("abcd"))
+test "line number parsing" {
     assert(parse_line_num("42") == .Some(42))
     assert(parse_line_num("abc") == .None)
 }
