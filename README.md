@@ -43,7 +43,7 @@ Click anywhere in a note and type. Only the line you are on shows its Markdown; 
 | Split the pane / close it | `⌘D` / `⇧⌘W` |
 | New tab / close tab | `⌘T` / `⌘W` |
 | Tick a task | click it, or `Space` in NORMAL mode |
-| Graph of links (drag to move, click a dot to open it) | `⇧⌘G` |
+| Graph of links (point at a dot to see its links, click to open it, drag to move, scroll to zoom) | `⇧⌘G` |
 | Change the colours | `⇧⌘D` |
 | All shortcuts | `?` |
 
@@ -65,7 +65,7 @@ Click anywhere in a note and type. Only the line you are on shows its Markdown; 
 
 The graph (`⇧⌘G`) shows how your notes link to each other:
 
-![Graph of 350 linked notes](docs/graph.png)
+![Graph of 121 linked notes with their titles](docs/graph.png)
 
 ### Folders it expects
 

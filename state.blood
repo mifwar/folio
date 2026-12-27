@@ -77,10 +77,14 @@ pub enum Msg {
     ToggleGraph
     CheckUpdates
     ToggleGraphOrphans
-    GraphZoom { factor: f32 }
+    /// Zooms around a point, given from the middle of the graph's box.
+    GraphZoom { factor: f32, x: f32, y: f32 }
     GraphReset
-    /// How far the mouse is from where the drag began; `start` on the press itself.
-    GraphPan { dx: f32, dy: f32, start: bool }
+    GraphHover { note: Option<u64> }
+    /// Mouse pressed, moved while down, and released (over a dot, if it did not drag).
+    GraphPress { x: f32, y: f32 }
+    GraphPan { x: f32, y: f32 }
+    GraphRelease { note: Option<u64> }
     ShowGraph
     CloseGraph
     OpenFromGraph { idx: u64 }
@@ -112,6 +116,9 @@ pub struct App {
     pub show_graph: bool
     /// What a mouse drag on the graph or a split divider started from.
     pub drag_base: (f32, f32)
+    /// Where the graph was pressed, while the button is down; and the note under the mouse.
+    pub graph_press: Option<(f32, f32)>
+    pub graph_hover: Option<u64>
     pub graph: GraphState
     pub panes: Vec<EditorPane>
     pub active_pane: u64
@@ -369,6 +376,7 @@ pub fn close_graph(mut s: App) {
 pub fn refresh_graph(mut s: App, orphans: bool) {
     let at = (s.graph.zoom, s.graph.pan_x, s.graph.pan_y)
     s.graph = compute_graph(s.vault.notes.view_of(), orphans, palette(s.theme))
+    s.graph_hover = .None
     s.graph.zoom = at.0
     s.graph.pan_x = at.1
     s.graph.pan_y = at.2
