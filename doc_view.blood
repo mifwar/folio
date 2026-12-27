@@ -193,12 +193,12 @@ pub fn draw_doc(
                                         let r_a = lay.starts[r]
                                         let r_b = if r + 1 < lay.starts.len() { lay.starts[r + 1] } else { ln.len() }
                                         if !q.is_empty() && find_icase(ln, q) is .Some(at) {
-                                            draw_range(mut v, "hit", ln, lay, r, r_a, r_b, at, at + q.len(), false, false, st_hit)
+                                            draw_range(mut v, "hit", ln, lay, r, r_a, r_b, at, at + q.len(), 2.0, false, false, st_hit)
                                         }
                                         if sel is .Some(z) && i >= z.0 && i <= z.2 {
                                             let a = if i == z.0 { z.1 } else { 0 }
                                             let b = if i == z.2 { z.3 } else { ln.len() }
-                                            draw_range(mut v, "sel", ln, lay, r, r_a, r_b, a, b, i < z.2 && r + 1 == lay.starts.len(), false, st_sel)
+                                            draw_range(mut v, "sel", ln, lay, r, r_a, r_b, a, b, 0.0, i < z.2 && r + 1 == lay.starts.len(), false, st_sel)
                                         }
                                     }
                                     v.row("t", ui.Box { w: .Fill, h: .Fill, gap: 0.0, align: .Center }) { mut v =>
@@ -254,7 +254,7 @@ pub fn draw_doc(
                                         let b = if r + 1 < lay.starts.len() { lay.starts[r + 1] } else { ln.len() }
                                         while a < b && ln.byte(a) == ' ' { a += 1 }
                                         while b > a && ln.byte(b - 1) == ' ' { b -= 1 }
-                                        draw_range(mut v, "done", ln, lay, r, a, b, a, b, false, true, st_strike)
+                                        draw_range(mut v, "done", ln, lay, r, a, b, a, b, 0.0, false, true, st_strike)
                                     }
                                     if on_caret && r == caret_row {
                                         let x = exact_x(mut v, ln, lay, r, cur_col)
@@ -477,13 +477,13 @@ priv fn raw_style(mut v: ui.View<Msg>, ln: str, zone: Zone, p: Palette, plain: u
 }
 
 /// Tints source range `[a, b)` where it crosses visual row `r`; `tail` marks a selected newline,
-/// `thin` draws a line through the middle instead.
-priv fn draw_range(mut v: ui.View<Msg>, key: str, ln: str, lay: LineLay, r: u64, r_a: u64, r_b: u64, a0: u64, b0: u64, tail: bool, thin: bool, st: ui.StyleId) {
+/// `thin` draws a line through the middle instead. `pad` widens it into the spaces around.
+priv fn draw_range(mut v: ui.View<Msg>, key: str, ln: str, lay: LineLay, r: u64, r_a: u64, r_b: u64, a0: u64, b0: u64, pad: f32, tail: bool, thin: bool, st: ui.StyleId) {
     let a = if a0 > r_a { a0 } else { r_a }
     let b = if b0 < r_b { b0 } else { r_b }
     if a > b || (a == b && !tail) { return }
-    let x1 = exact_x(mut v, ln, lay, r, a)
-    let x2 = exact_x(mut v, ln, lay, r, b) + (if tail { 6.0 } else { 0.0 })
+    let x1 = std.num.max(exact_x(mut v, ln, lay, r, a) - pad, 0.0)
+    let x2 = exact_x(mut v, ln, lay, r, b) + (if tail { 6.0 } else { 0.0 }) + pad
     if x2 <= x1 { return }
     v.row(key, ui.Box { w: .Fill, h: .Fill, gap: 0.0, align: .Center }) { mut v =>
         if x1 > 0.0 { v.spacer("x", .Fixed { pt: x1 }, .Fixed { pt: 1.0 }) }
