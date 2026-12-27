@@ -162,7 +162,7 @@ priv fn prev_line_end(body: str, at: u64) -> u64 {
     if e > 0 && body.byte(e - 1) == '\r' { e - 1 } else { e }
 }
 
-pub fn run_op(mut s: App, op: EdOp, ext: bool) needs { std.sys.Process } {
+pub fn run_op(mut s: App, op: EdOp, ext: bool) needs { std.sys.Process, Pictures } {
     let ni = active_note_idx(s)
     let body = s.vault.notes[ni].body.clone()
     let ln = active_line_text(s)
@@ -226,6 +226,7 @@ pub fn run_op(mut s: App, op: EdOp, ext: bool) needs { std.sys.Process } {
             }
         }
         .Paste => {
+            if paste_picture(mut s) { return }
             if clipboard_paste() is .Some(t) {
                 s.undo_open = false
                 let r = picked ?? (at, at)
@@ -305,7 +306,7 @@ priv fn follow_link(mut s: App, target: str, mut cmds: ui.Cmds<Msg>) needs { std
 }
 
 /// NORMAL mode with text selected behaves like Vim's VISUAL: d/x, y, c, p and Escape act on it.
-pub fn act_on_selection(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Process } {
+pub fn act_on_selection(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool needs { std.sys.Process, Pictures } {
     if s.sel is .None || s.vim_insert || s.cmd_mode || s.focus != .Editor { return false }
     let op: u32 = match msg {
         .VimOp { op } => op
@@ -330,7 +331,7 @@ pub fn act_on_selection(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
     true
 }
 
-pub fn apply_ed(mut s: App, pane: u64, right: bool, top: f32, move act: EdAct, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process } {
+pub fn apply_ed(mut s: App, pane: u64, right: bool, top: f32, move act: EdAct, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process, Pictures } {
     if pane >= s.panes.len() { return }
     s.panes[pane].top = top
     if act is .Scroll {

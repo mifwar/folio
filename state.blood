@@ -116,6 +116,8 @@ pub struct App {
     pub show_graph: bool
     /// What a mouse drag on the graph or a split divider started from.
     pub drag_base: (f32, f32)
+    /// Pictures loaded so far, by note folder and target.
+    pub pics: Map<str, Pic>
     /// Where the graph was pressed, while the button is down; and the note under the mouse.
     pub graph_press: Option<(f32, f32)>
     pub graph_hover: Option<u64>

@@ -1,0 +1,161 @@
+namespace folio
+
+// Pictures in notes: `![[name.png]]`, `![[name.png|300]]` or `![](folder/name.png)` alone on a line.
+
+pub extern service Pictures {
+    fn paste(root: [u8], dir: [u8], mut name: [u8]) -> std.ffi.CSize = "folio_paste_image"
+    fn load(root: [u8], dir: [u8], target: [u8], mut rgba: [u8], mut size: [u32]) -> u32 = "folio_load_image"
+}
+
+/// Longest side kept, in pixels.
+const PIC_SIDE: u64 = 1600
+/// Pictures held at once; past this, those not on screen are let go.
+const PIC_KEEP: u64 = 24
+
+/// An uploaded picture and its own size. `id` is none when the file is missing or unreadable.
+@derive(Copy)
+pub struct Pic {
+    pub id: ui.ImageId
+    pub w: f32
+    pub h: f32
+}
+
+/// A line that is only a picture: its target, and the width asked for or 0.
+pub fn embed_of(line: str) -> Option<(str, f32)> {
+    let t = line.trim()
+    let target = ""
+    let wide: f32 = 0.0
+    if t.starts_with("![[") && t.ends_with("]]") && t.len() > 5 {
+        let inner = t[3..t.len() - 2]
+        let bar = inner.len()
+        for i in 0..inner.len() { if inner.byte(i) == '|' { bar = i; break } }
+        target = inner[0..bar].trim().clone()
+        if bar < inner.len() {
+            let n: u64 = 0
+            // `300` or `300x200`
+            for i in bar + 1..inner.len() {
+                let b = inner.byte(i)
+                if b < '0' || b > '9' || n > 9999 { break }
+                n = n * 10 + (b - '0').to_u64()
+            }
+            wide = n.to_f32()
+        }
+    } else if t.starts_with("![") && t.ends_with(")") {
+        let at: u64 = 2
+        while at + 1 < t.len() && !(t.byte(at) == ']' && t.byte(at + 1) == '(') { at += 1 }
+        if at + 2 >= t.len() { return .None }
+        target = t[at + 2..t.len() - 1].trim().clone()
+    } else { return .None }
+    if target.contains("://") || target.contains("[[") || target.contains("](") || !is_picture(target) { return .None }
+    .Some((target, wide))
+}
+
+pub fn is_picture(name: str) -> bool {
+    let low = name.lower()
+    for e in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"] { if low.ends_with(e) { return true } }
+    false
+}
+
+priv fn dir_of(rel: str) -> str {
+    let cut: u64 = 0
+    for i in 0..rel.len() { if rel.byte(i) == '/' { cut = i } }
+    "${rel[0..cut]}"
+}
+
+/// The same target can mean another file from another folder.
+priv fn pic_key(rel: str, target: str) -> str { "${dir_of(rel)}|$target" }
+
+/// Sizes of the pictures a note can show now, by target.
+pub fn note_pics(s: App, ni: u64) -> Map<str, Pic> {
+    let out: Map<str, Pic> = Map.new()
+    if ni >= s.vault.notes.len() || !s.vault.notes[ni].body.contains("![") { return out }
+    for l in s.vault.notes[ni].body.split("\n") {
+        if embed_of(l) is .Some(e) {
+            if s.pics.get_cloned(pic_key(s.vault.notes[ni].rel_path, e.0)) is .Some(p) {
+                if !p.id.is_none() { let _ = out.insert(e.0.clone(), p) }
+            }
+        }
+    }
+    out
+}
+
+/// Loads what the open notes show and is not loaded yet. True when something new can be drawn.
+pub fn load_pics(mut s: App, mut win: ui.Window) -> bool needs { Pictures, ui.WindowHost } {
+    let need: Set<str> = Set.new()
+    let fresh = false
+    let live = live_pane_ids(s)
+    for pid in live {
+        let ni = pane_note_idx(s.panes[pid])
+        if ni >= s.vault.notes.len() || !s.vault.notes[ni].body.contains("![") { continue }
+        let rel = s.vault.notes[ni].rel_path.clone()
+        let lines = split_lines_exact(s.vault.notes[ni].body)
+        for l in lines {
+            let .Some(e) = embed_of(l) else { continue }
+            let key = pic_key(rel, e.0)
+            let _ = need.insert(key.clone())
+            if s.pics.contains(key) { continue }
+            let rgba = Vec.filled<u8>(PIC_SIDE * PIC_SIDE * 4, 0u8)
+            let size = Vec.filled<u32>(4, 0u32)
+            let dir: str = "${s.vault.root}/${dir_of(rel)}"
+            let pic = Pic { id: ui.ImageId.none(), w: 0.0, h: 0.0 }
+            if Pictures.load(std.bytes.of_str(s.vault.root), std.bytes.of_str(dir), std.bytes.of_str(e.0), mut rgba, mut size) == 1u32 {
+                let w = size[0].to_u64()
+                let h = size[1].to_u64()
+                pic.id = win.upload_image(rgba[0..w * h * 4], w, h)
+                pic.w = size[2].to_f32()
+                pic.h = size[3].to_f32()
+                fresh = true
+            }
+            let _ = s.pics.insert(key, pic)
+        }
+    }
+    if s.pics.len() > PIC_KEEP {
+        let drop: Vec<str> = []
+        for (k, p) in s.pics.entries() { if !need.contains(k) { win.release_image(p.id); drop.push(k.clone()) } }
+        for k in drop { let _ = s.pics.remove(k) }
+    }
+    fresh
+}
+
+/// Looks again for pictures that were missing: sync can bring a note before its image.
+pub fn retry_pics(mut s: App) {
+    let gone: Vec<str> = []
+    for (k, p) in s.pics.entries() { if p.id.is_none() { gone.push(k.clone()) } }
+    for k in gone { let _ = s.pics.remove(k) }
+}
+
+/// Saves a copied image into the notes folder and puts it on a line of its own at the caret.
+/// False when the clipboard holds no image.
+pub fn paste_picture(mut s: App) -> bool needs { Pictures } {
+    let ni = active_note_idx(s)
+    if ni >= s.vault.notes.len() { return false }
+    let name = Vec.filled<u8>(1024, 0u8)
+    let dir: str = "${s.vault.root}/${dir_of(s.vault.notes[ni].rel_path)}"
+    let n = Pictures.paste(std.bytes.of_str(s.vault.root), std.bytes.of_str(dir), mut name).to_u64()
+    if n == 0 { return false }
+    if n == 1 {
+        s.status = "could not save the image in ${s.vault.root}"
+        return true
+    }
+    let file = str.from_utf8_lossy(name[0..n])
+    let body = s.vault.notes[ni].body.clone()
+    let at = byte_at(body, s.editor_line, s.editor_col)
+    let r = sel_range(s, body) ?? (at, at)
+    let lead = if r.0 > 0 && body.byte(r.0 - 1) != '\n' { "\n" } else { "" }
+    s.undo_open = false
+    write_range(mut s, ni, r.0, r.1, "$lead![[$file]]\n")
+    s.undo_open = false
+    s.sel = .None
+    s.status = "saved \"$file\""
+    true
+}
+
+test "a picture alone on a line is found, with its width" {
+    assert(embed_of("  ![[a b.PNG|300x200]] ") == .Some(("a b.PNG", 300.0)))
+    assert(embed_of("![[a.png]]") == .Some(("a.png", 0.0)))
+    assert(embed_of("![x](img/a%20b.jpg)") == .Some(("img/a%20b.jpg", 0.0)))
+    assert(extract_wikilinks("![[a.png]] [[b]] ![[c]]") == ["b", "c"])
+    for no in ["![[a note]]", "[[a.png]]", "see ![[a.png]]", "![](https://x.y/a.png)", "![[a.png]] ![[b.png]]", "![[]]", "!["] {
+        assert(embed_of(no) is .None)
+    }
+}
