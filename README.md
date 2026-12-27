@@ -118,3 +118,7 @@ From 0.5.0 on, `folio-update` updates itself along with the app. To get past an 
 An update waits while Folio is open and never quits it. Folio shows "ready · quit to update" in the bottom bar and installs it when you quit; `:update` checks right away. An interrupted swap is repaired on the next run. `~/.local/bin/folio` becomes a link to the app's binary; the file it replaces is kept in `~/Library/Application Support/folio-update`, next to the previous version. Your vault and `~/.config/folio` are not touched.
 
 **What the checks prove.** The SHA-256, the signature, the bundle id and the version are all checked before the installed app is touched. The app is ad-hoc signed, so this shows the download is complete and unaltered since it was built, not who built it. Anyone who can publish releases in this repo can ship an app that passes; trust rests on GitHub access.
+
+## License
+
+[MIT](LICENSE)
