@@ -65,7 +65,7 @@ priv fn key_op(key: ui.KeyIn, mods: ui.Mods) -> Option<EdOp> {
 }
 
 /// The note body as one scrolling document. In Split view `right` is the formatted half; the half
-/// without the caret follows the other, and takes the caret when clicked. The caret's line shows markdown syntax, all others are rendered.
+/// without the caret follows the other, keeps the line being edited in view, and takes the caret when clicked. The caret's line shows markdown syntax, all others are rendered.
 pub fn draw_doc(
     mut v: ui.View<Msg>,
     s: App,
@@ -98,21 +98,22 @@ pub fn draw_doc(
     // Scroll position: the stored one, nudged so a moving caret stays visible.
     let most = if total + 60.0 > vh { total + 60.0 - vh } else { 0.0 }
     let top = pane.top
+    let e_lays: Vec<LineLay> = []
     if !has_caret {
         // Start at the same source line as the half that has the caret.
         let e_room = w - (if raw { 16.0 } else { 60.0 })
         let e_w = if raw && e_room > 740.0 { 740.0 } else if e_room < 80.0 { 80.0 } else { e_room }
-        let e_lays = layout_doc(lines, ctx, .None, !raw, m, e_w)
+        e_lays = layout_doc(lines, ctx, .None, !raw, m, e_w)
         let k: u64 = 0
         while k + 1 < e_lays.len() && e_lays[k + 1].y <= pane.top { k += 1 }
         top = lays[k].y
     }
-    if focused && pane.follow {
-        let lay_y = lays[cur_line].y + lays[cur_line].tops[row_of(lays[cur_line], cur_col)]
-        let row_h = lays[cur_line].row_h
-        if lay_y - 24.0 < top { top = lay_y - 24.0 }
-        if lay_y + row_h + 24.0 > top + vh { top = lay_y + row_h + 24.0 - vh }
+    let lined_up = top
+    if s.focus == .Editor && s.active_pane == pid && pane.follow {
+        let lay = lays[cur_line]
+        top = keep_in_view(top, lay.y + lay.tops[row_of(lay, cur_col)], lay.row_h, vh)
     }
+    let moved = top != lined_up
     if top > most { top = most }
     if top < 0.0 { top = 0.0 }
 
@@ -145,6 +146,9 @@ pub fn draw_doc(
 
     let first: u64 = 0
     while first + 1 < lays.len() && lays[first].y + lays[first].h <= top { first += 1 }
+    // Where the wheel scrolls from, as an offset in the half that has the caret. A half that moved
+    // to show the caret's line goes on from what it shows, not from the lined-up place.
+    let wheel_top = if has_caret { top } else if moved { e_lays[first].y } else { pane.top }
     let end = first
     while end < lays.len() && lays[end].y < top + vh { end += 1 }
     let q = s.query.trim()
@@ -356,7 +360,7 @@ pub fn draw_doc(
 
     v.on_input { move e =>
         match e.kind {
-            .Wheel { dx: _, dy, precise: _ } => .Send(Msg.Ed { pane: pid, right: right, top: clamp_top((if has_caret { top } else { pane.top }) + dy, most), act: .Scroll })
+            .Wheel { dx: _, dy, precise: _ } => .Send(Msg.Ed { pane: pid, right: right, top: clamp_top(wheel_top + dy, most), act: .Scroll })
             .Down { button, clicks } => {
                 if button != .Left { return .Pass }
                 let y = e.y + top
@@ -438,6 +442,17 @@ pub fn draw_doc(
             }
         }
     }
+}
+
+/// `top` moved no further than needed to show the row at `y`, with some room around it.
+priv fn keep_in_view(top: f32, y: f32, row_h: f32, vh: f32) -> f32 {
+    if y - 24.0 < top { y - 24.0 } else if y + row_h + 24.0 > top + vh { y + row_h + 24.0 - vh } else { top }
+}
+
+test "the view moves only as far as needed to show the caret's row" {
+    assert keep_in_view(100.0, 300.0, 20.0, 600.0) == 100.0
+    assert keep_in_view(100.0, 1000.0, 20.0, 600.0) == 444.0
+    assert keep_in_view(900.0, 200.0, 20.0, 600.0) == 176.0
 }
 
 priv fn clamp_top(t: f32, most: f32) -> f32 {
