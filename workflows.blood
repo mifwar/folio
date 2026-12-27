@@ -16,10 +16,11 @@ priv fn run_date_cmd(fmt: str) -> str needs { std.sys.Process } {
 }
 
 pub fn clipboard_copy(text: str) needs { std.sys.Process } {
-    // Sync Vim yank/delete with macOS system clipboard (`set clipboard=unnamed`)
+    // Sync Vim yank/delete with macOS system clipboard (`set clipboard=unnamed`).
+    // An app opened from Finder has no locale, and pbcopy/pbpaste then garble non-ASCII text.
     let cmd = std.sys.command("sh")
     cmd.args.push("-c")
-    cmd.args.push("printf '%s' \"$1\" | pbcopy")
+    cmd.args.push("printf '%s' \"$1\" | LC_CTYPE=UTF-8 pbcopy")
     cmd.args.push("--")
     cmd.args.push(text.clone())
     let _: Option<std.sys.Output> = try {
@@ -31,7 +32,9 @@ pub fn clipboard_copy(text: str) needs { std.sys.Process } {
 }
 
 pub fn clipboard_paste() -> Option<str> needs { std.sys.Process } {
-    let cmd = std.sys.command("pbpaste")
+    let cmd = std.sys.command("env")
+    cmd.args.push("LC_CTYPE=UTF-8")
+    cmd.args.push("pbpaste")
     let out: Option<std.sys.Output> = try {
         .Some(std.sys.Process.run(cmd)?)
     } catch {
