@@ -35,13 +35,15 @@ Click anywhere in a note and type. Only the line you are on shows its Markdown; 
 | Find, open or create a note | `⌘O` (`⇧↵` creates) |
 | Search all notes | `⇧⌘F` or `/` |
 | Link to a note | type `[[` and part of its name |
+| Open a link at the right, keeping this note in view | `⌘`-click it, or turn on **Open links at the right** in the `⋯` menu |
+| Only the note, nothing else (zen) | `⌃Z` |
 | New quick note | `⌘N` |
 | Today's daily note | `⌃⇧T` |
 | Rename / move / delete the note | `F2` / `⇧⌘M` / `⇧⌘⌫` twice |
 | Preview, Split or Edit view | `⌘E` |
 | Move between panes, and between the halves of Split | `⌃H` / `⌃L` |
 | Split the pane / close it | `⌘D` / `⇧⌘W` |
-| New tab / close tab | `⌘T` / `⌘W` |
+| New tab / close tab, then the pane, then Folio | `⌘T` / `⌘W` |
 | Add a picture | drop it on a line of the note, or copy it and press `⌘V` |
 | Tick a task | click it, or `Space` in NORMAL mode |
 | Graph of links (point at a dot to see its links, click to open it, drag it to pull its neighbours along, drag elsewhere to move the view, scroll to zoom) | `⇧⌘G` |
@@ -56,6 +58,7 @@ Click anywhere in a note and type. Only the line you are on shows its Markdown; 
 
 - **Links that keep working.** Renaming or moving a note updates every `[[link]]` to it. Backlinks, outline and tags are in the right-hand panel.
 - **Side by side.** Split into as many panes as you like, each with its own tabs. In Split view you can edit either half: the Markdown or the formatted note.
+- **Opens where you left off.** Quitting keeps your tabs, panes, cursor and scroll position for next time.
 - **Safe with sync.** Edits made in Obsidian, on your phone or on another Mac appear within about 6 seconds. If a note changed elsewhere while you were editing it, Folio never overwrites it: `:w!` keeps yours, `:e!` loads the other.
 - **Pictures.** An image you drop or paste is saved as a file in your notes (the attachment folder set in Obsidian, or `_Media`) and shown in the note. Pictures also work inside a sentence, a list or a table, as SVG, and from the web with `![](https://…)`. `![[name.png|300]]` sets the width; inside a table write `![[name.png\|300]]`, as in Obsidian. A web picture is downloaded from its site when you open the note, then kept on your Mac.
 - **Deleting is reversible.** Deleted notes go to the macOS Trash.
@@ -73,7 +76,7 @@ The graph (`⇧⌘G`) shows how your notes link to each other:
 
 ### Folders it expects
 
-Some shortcuts assume a numbered layout: `00 Quick Notes`, `01 Project`, `02 Areas`, `03 Resources` and `04 Archive`. New quick notes go to `00 Quick Notes`, daily notes to `02 Areas/Tasks/Daily` (from `Templates/Daily Notes.md` if you have one), and a note called `Home` opens first. Other layouts work, but the filter buttons above the file list will not match them, and these names cannot be changed in settings yet.
+Some shortcuts assume a numbered layout: `00 Quick Notes`, `01 Project`, `02 Areas`, `03 Resources` and `04 Archive`. New quick notes go to `00 Quick Notes`, daily notes to `02 Areas/Tasks/Daily` (from `Templates/Daily Notes.md` if you have one), and a note called `Home` opens the first time. Other layouts work, but `⌘2` to `⌘6`, which filter the file list by these folders, will not match them, and these names cannot be changed in settings yet.
 
 ### Not supported
 
