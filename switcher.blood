@@ -7,6 +7,8 @@ priv const NEW_NOTE_DIR: str = "00 Quick Notes"
 
 pub enum PickAct {
     Open
+    /// The same list, showing folders to move the open note to.
+    OpenMove
     Close
     Query { text: str }
     Step { delta: i64 }
@@ -93,6 +95,46 @@ pub fn new_note_rel(q_raw: str) -> Option<str> {
     .Some(if parts.len() > 1 { "$name.md" } else { "$NEW_NOTE_DIR/$name.md" })
 }
 
+/// What a folder is called on screen: the vault's top has no name of its own.
+pub fn folder_label(dir: str) -> str {
+    if dir.is_empty() { "(top of the vault)" } else { dir.clone() }
+}
+
+/// Folders matching `q`, best first; all of them in order when it is empty. "" is the top.
+pub fn folder_matches(notes: [Note], q_raw: str) -> Vec<str> {
+    let q = q_raw.trim()
+    let dirs: Vec<str> = [""]
+    let have: Set<str> = Set.new()
+    for i in 0..notes.len() {
+        // Parents too: a folder may hold only folders.
+        let d = dir_of_rel(notes[i].rel_path)
+        while !d.is_empty() && !have.contains(d) {
+            let _ = have.insert(d.clone())
+            dirs.push(d.clone())
+            d = dir_of_rel(d)
+        }
+    }
+    dirs.sort_by { a, b => cmp_str_asc(a, b) }
+    if q.is_empty() { return dirs }
+    let scored: Vec<(u64, str)> = []
+    for d in dirs {
+        let pts = if d.is_empty() { match_score("top of the vault", "", q) } else { match_score(base_of_path(d), d, q) }
+        if pts > 0 { scored.push((pts, d.clone())) }
+    }
+    scored.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { cmp_str_asc(a.1, b.1) } }
+    let out: Vec<str> = []
+    for x in scored { out.push(x.1.clone()) }
+    out
+}
+
+/// The new folder the Create row offers, by the same rules as note names.
+priv fn folder_offer(s: App) -> Option<str> {
+    let dir = s.pick_q.trim()
+    let _ = new_note_rel("$dir/x")?
+    for d in folder_matches(s.vault.notes.view_of(), "") { if eq_icase(d, dir) { return .None } }
+    .Some(dir)
+}
+
 /// The path the Create row offers: none for an empty, unusable or already taken name.
 priv fn create_offer(s: App) -> Option<str> {
     let rel = new_note_rel(s.pick_q)?
@@ -104,6 +146,7 @@ priv fn create_offer(s: App) -> Option<str> {
 
 priv fn close_pick(mut s: App, mut cmds: ui.Cmds<Msg>) {
     s.pick_open = false
+    s.pick_move = false
     s.pick_q = ""
     s.pick_sel = 0
     if s.focus != .Editor { s.vim_insert = false }
@@ -165,11 +208,16 @@ pub fn apply_pick(mut s: App, move act: PickAct, mut cmds: ui.Cmds<Msg>) needs {
     match move act {
         .Open => {
             s.pick_open = true
+            s.pick_move = false
             s.pick_q = ""
             s.pick_sel = 0
             s.cmd_mode = false
             s.cmd_buf = ""
             cmds.focus(pick_field_id())
+        }
+        .OpenMove => {
+            apply_pick(mut s, .Open, mut cmds)
+            s.pick_move = true
         }
         .Close => close_pick(mut s, mut cmds)
         .Query { text } => {
@@ -177,17 +225,47 @@ pub fn apply_pick(mut s: App, move act: PickAct, mut cmds: ui.Cmds<Msg>) needs {
             s.pick_sel = 0
         }
         .Step { delta } => {
-            let n = switch_matches(s.vault.notes.view_of(), s.recent, s.pick_q).len() + (if create_offer(s) is .Some(_) { 1u64 } else { 0u64 })
+            let n = pick_rows(s).len()
             if n == 0 { return }
             s.pick_sel = if delta > 0 { (s.pick_sel + 1) % n } else { (s.pick_sel + n - 1) % n }
         }
         .Go { at, tab } => {
+            if s.pick_move { return move_picked(mut s, at ?? s.pick_sel, mut cmds) }
             let found = switch_matches(s.vault.notes.view_of(), s.recent, s.pick_q)
             let k = at ?? s.pick_sel
             if k < found.len() { open_picked(mut s, found[k], tab, mut cmds) } else { create_picked(mut s, mut cmds) }
         }
-        .Create => create_picked(mut s, mut cmds)
+        .Create => if s.pick_move { move_picked(mut s, SHOWN * 1000000, mut cmds) } else { create_picked(mut s, mut cmds) }
     }
+}
+
+/// Moves the open note to folder row `k`; past the last one is the folder the Create row offers.
+priv fn move_picked(mut s: App, k: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let found = folder_matches(s.vault.notes.view_of(), s.pick_q)
+    let to: Option<str> = if k < found.len() { .Some(found[k].clone()) } else { folder_offer(s) }
+    let .Some(dir) = to else {
+        s.status = "cannot use that folder name"
+        return
+    }
+    close_pick(mut s, mut cmds)
+    move_active_note(mut s, dir)
+}
+
+/// Rows on show: a name and, dimmed, where it is.
+priv fn pick_rows(s: App) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if s.pick_move {
+        for d in folder_matches(s.vault.notes.view_of(), s.pick_q) {
+            out.push((if d.is_empty() { folder_label(d) } else { base_of_path(d) }, dir_of_rel(d)))
+        }
+        if folder_offer(s) is .Some(d) { out.push(("Create folder \"$d\"", "")) }
+        return out
+    }
+    for i in switch_matches(s.vault.notes.view_of(), s.recent, s.pick_q) {
+        out.push((s.vault.notes[i].title.clone(), dir_of_rel(s.vault.notes[i].rel_path)))
+    }
+    if create_offer(s) is .Some(rel) { out.push(("Create \"${title_from_rel(rel)}\"", dir_of_rel(rel))) }
+    out
 }
 
 pub fn draw_switcher(mut v: ui.View<Msg>, s: App, p: Palette) {
@@ -203,9 +281,10 @@ pub fn draw_switcher(mut v: ui.View<Msg>, s: App, p: Palette) {
     let st_title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(13.5, 0) })
     let st_dim = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.5, 0) })
     let st_hr = v.style(ui.Style { bg: .Some(p.surface0) })
-    let found = switch_matches(s.vault.notes.view_of(), s.recent, s.pick_q)
-    let offer = create_offer(s)
-    let n = found.len() + (if offer is .Some(_) { 1u64 } else { 0u64 })
+    let rows = pick_rows(s)
+    let n = rows.len()
+    let ni = active_note_idx(s)
+    let ask = if s.pick_move && ni < s.vault.notes.len() { "Move \"${s.vault.notes[ni].title}\" to folder..." } else { "Find or create a note..." }
     let first = if s.pick_sel >= SHOWN { s.pick_sel + 1 - SHOWN } else { 0 }
 
     v.stack("pick", ui.Box { w: .Fill, h: .Fill, style: st_scrim }) { mut v =>
@@ -217,7 +296,7 @@ pub fn draw_switcher(mut v: ui.View<Msg>, s: App, p: Palette) {
             v.col("card", ui.Box { w: .Fixed { pt: 620.0 }, h: .Hug, gap: 2.0, style: st_card }) { mut v =>
                 v.describe_dialog()
                 v.key(.Escape, ui.Mods {}, Msg.Pick { act: .Close })
-                v.field("q", "Find or create a note...", s.pick_q, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: st_q }, { move t =>
+                v.field("q", ask, s.pick_q, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: st_q }, { move t =>
                     Msg.Pick { act: .Query { text: move t } }
                 })
                 v.on_input { move e =>
@@ -244,18 +323,13 @@ pub fn draw_switcher(mut v: ui.View<Msg>, s: App, p: Palette) {
                     if i >= first + SHOWN { break }
                     v.row("r$i", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 12.0, justify: .SpaceBetween, align: .Center, style: if i == s.pick_sel { st_on } else { st_row } }) { mut v =>
                         v.on_click(Msg.Pick { act: .Go { at: .Some(i), tab: false } })
-                        if i < found.len() {
-                            v.text("t", s.vault.notes[found[i]].title, st_title)
-                            v.text("d", dir_of_rel(s.vault.notes[found[i]].rel_path), st_dim)
-                        } else if offer is .Some(rel) {
-                            v.text("t", "Create \"${title_from_rel(rel)}\"", st_title)
-                            v.text("d", dir_of_rel(rel), st_dim)
-                        }
+                        v.text("t", rows[i].0, st_title)
+                        v.text("d", rows[i].1, st_dim)
                     }
                 }
-                if n == 0 { v.text_box("none", "No notes found", .Fill, .Fixed { pt: 30.0 }, st_dim) }
+                if n == 0 { v.text_box("none", if s.pick_move { "No folders found" } else { "No notes found" }, .Fill, .Fixed { pt: 30.0 }, st_dim) }
                 v.rect("hr2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
-                v.text_box("keys", "↑↓ choose  ·  ↵ open  ·  ⌘↵ new tab  ·  ⇧↵ create  ·  esc close", .Fill, .Fixed { pt: 22.0 }, st_dim)
+                v.text_box("keys", if s.pick_move { "↑↓ choose  ·  ↵ move here  ·  ⇧↵ create the typed folder  ·  esc close" } else { "↑↓ choose  ·  ↵ open  ·  ⌘↵ new tab  ·  ⇧↵ create  ·  esc close" }, .Fill, .Fixed { pt: 22.0 }, st_dim)
             }
         }
     }
@@ -275,4 +349,11 @@ test "typed names become safe vault paths" {
     for bad in ["", "../x", "a//b", "/etc/x", ".hidden", "a:b", "x/", "[[x]]"] {
         assert(new_note_rel(bad) is .None)
     }
+}
+
+test "folder list has parents and finds by name" {
+    let ns = link_vault(["Home.md", "a/b/x.md", "02 Areas/Tasks/y.md"])
+    let all = folder_matches(ns.view_of(), "")
+    assert(all.len() == 5 && all[0] == "" && all[1] == "02 Areas" && all[4] == "a/b")
+    assert(folder_matches(ns.view_of(), "task")[0] == "02 Areas/Tasks")
 }

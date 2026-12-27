@@ -209,6 +209,10 @@ pub fn handle_ex_command(
         s.show_sidebar = true
     } else if raw_cmd == "tabo" || raw_cmd == "only" {
         close_other_tabs(mut s)
+    } else if raw_cmd == "delete" {
+        trash_active_note(mut s, true)
+    } else if raw_cmd == "move" {
+        apply_pick(mut s, .OpenMove, mut cmds)
     } else if raw_cmd.starts_with("rename ") {
         let new_name: str = "${raw_cmd[7..raw_cmd.len()]}"
         rename_active_note(mut s, new_name)

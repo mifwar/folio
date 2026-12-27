@@ -85,6 +85,7 @@ pub enum Msg {
     OpenHomepage
     CloseOtherTabs
     PromptRename
+    TrashNote
     JumpHeading { line_idx: u64 }
     Reload
     AutoSave
@@ -140,6 +141,10 @@ pub struct App {
     pub pick_open: bool
     pub pick_q: str
     pub pick_sel: u64
+    /// The switcher lists folders to move the open note to.
+    pub pick_move: bool
+    /// Path of the note a first ⇧⌘⌫ asked about.
+    pub trash_ask: str
     /// Notes in the order they were last shown, newest last.
     pub recent: Vec<u64>
     pub sidebar_row: u64
@@ -322,6 +327,8 @@ priv fn close_tab_in_pane(mut p: EditorPane, tab_idx: u64) {
         if i != tab_idx { next.push(p.tabs[i]) }
     }
     p.tabs = move next
+    // Closing an earlier tab must not change which note is showing.
+    if tab_idx < p.active_tab { p.active_tab -= 1 }
     if p.active_tab >= p.tabs.len() {
         p.active_tab = p.tabs.len() - 1
     }

@@ -70,6 +70,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         }
                         return
                     }
+                    // Anything else done in between takes back the first ⇧⌘⌫.
+                    if !(msg is .TrashNote) { s.trash_ask = "" }
                     if act_on_selection(mut s, msg, mut cmds) { return }
                     let is_ed = msg is .Ed { .. }
                     update(mut s, move msg, mut cmds)
@@ -127,6 +129,8 @@ pub fn new_app(move vault: Vault, move home: str, move keys: KeyConfig, move boo
         pick_open: false,
         pick_q: "",
         pick_sel: 0,
+        pick_move: false,
+        trash_ask: "",
         recent: [start_idx],
         sidebar_row: 0,
         sidebar_scroll: 0,
@@ -827,6 +831,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             s.cmd_buf = "rename $cur_t"
             cmds.focus(cmd_field_id())
         }
+        Msg.TrashNote => { trash_active_note(mut s, false) }
         Msg.JumpHeading { line_idx } => {
             s.show_graph = false
             s.focus = .Editor

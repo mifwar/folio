@@ -13,6 +13,8 @@ Indexes 700+ Markdown notes, `[[wikilinks]]`, backlinks, and YAML tags in ~50 ms
 - **Quick switcher** (`⌘O`): recent notes first, matches names and folders, `⌘↵` opens a new tab, `⇧↵` creates the note (type `Folder/Name` to choose where). `⇧⌘O` opens the note in its default app
 - **Link autocomplete**: type `[[` and part of a name, `↵` or `Tab` inserts the link
 - **Rename** (`F2` / `⇧⌘R`) also updates every `[[link]]` to the note, whether written as a title or a path
+- **Move** (`⇧⌘M`, `:move`) lists folders to move the note to, or creates one (`⇧↵`), and updates links that name the old folder
+- **Delete** (`⇧⌘⌫` twice, or `:delete`) moves the note to the macOS Trash
 - **Autosave** within 2 seconds of an edit and again on quit. A note that changed outside folio is never overwritten: `:w!` keeps your version, `:e!` loads the one on disk
 - **Outside changes appear by themselves** within about 6 seconds: edits, new notes and removals from Obsidian, sync or another Mac. Notes with unsaved edits are left alone
 - **Mouse selection** works across links and tables; in NORMAL mode `d`, `y`, `c`, `x` and `p` act on it
