@@ -31,65 +31,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         }
 
         let keys = load_key_config(home)
-        let init_theme = keys.theme.clone()
         let bookmarks = load_bookmarks(vault.root)
-        let init_graph = compute_graph(vault.notes.view_of(), false, palette(init_theme))
-        let start_idx = find_note_by_title(vault.notes.view_of(), "Home") ?? 0
-        let start_body = if start_idx < vault.notes.len() { vault.notes[start_idx].body.clone() } else { "" }
-        let app = App {
-            vault: move vault,
-            home: move home,
-            keys: move keys,
-            bookmarks: move bookmarks,
-            show_bookmarks: false,
-            show_graph: false,
-            graph: move init_graph,
-            panes: [new_pane(start_idx, .Preview, start_body)],
-            active_pane: 0,
-            split_nodes: [SplitNode.Leaf { pane_id: 0 }],
-            split_root: 0,
-            dirty_notes: Set.new(),
-            conflicts: Set.new(),
-            editor_line: body_start(start_body),
-            editor_col: 0,
-            sel: .None,
-            drag: .None,
-            grab: .None,
-            grab_link: "",
-            press_normal: false,
-            link_on: false,
-            link_sel: 0,
-            goal_x: -1.0,
-            undo_open: false,
-            vim_insert: false,
-            vim_count: 0,
-            vim_pending: "",
-            vim_yank: "",
-            undo_note: 0,
-            undo_stack: [],
-            cmd_mode: false,
-            cmd_buf: "",
-            pick_open: false,
-            pick_q: "",
-            pick_sel: 0,
-            recent: [start_idx],
-            sidebar_row: 0,
-            sidebar_scroll: 0,
-            expanded: Set.new(),
-            insp_sel: 0,
-            history: [start_idx],
-            hist_pos: 0,
-            query: "",
-            folder: "",
-            focus: .Sidebar,
-            vim_mode: true,
-            theme: move init_theme,
-            show_sidebar: true,
-            show_inspector: true,
-            show_help: false,
-            zoomed: false,
-            status: "indexed in ${elapsed_ms}ms",
-        }
+        let app = new_app(move vault, move home, move keys, move bookmarks, "indexed in ${elapsed_ms}ms")
 
         provide { ui.WindowHost } {
             // `ui.app.run` exits without a word when the window closes; asking lets Quit save first.
@@ -103,6 +46,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                     sh.window_with(ui.app.MAIN, "folio", win)
                     sh.on_close(Msg.Quit)
                     sh.on_quit(Msg.Quit)
+                    sh.every("watch", std.time.seconds(3), Msg.Watch)
                     if has_autosave_work(s) { sh.every("autosave", std.time.seconds(2), Msg.AutoSave) }
                 },
                 { _w, s, mut v => draw(s, mut v) },
@@ -112,10 +56,21 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         autosave(mut s)
                         return
                     }
-                    if act_on_selection(mut s, msg, mut cmds) { return }
                     let pid = active_pane_id(s)
                     let was = (pid, active_note_idx(s), s.editor_line, s.editor_col)
                     let path = if was.1 < s.vault.notes.len() { s.vault.notes[was.1].rel_path.clone() } else { "" }
+                    if msg is .Watch {
+                        check_outside(mut s)
+                        let ni = active_note_idx(s)
+                        if ni < s.vault.notes.len() && s.vault.notes[ni].rel_path != path {
+                            // The open note is gone and another took its place: do not type into it.
+                            s.vim_insert = false
+                            cmds.focus(ui.Id.none())
+                            settle(mut s, was, path, false, mut cmds)
+                        }
+                        return
+                    }
+                    if act_on_selection(mut s, msg, mut cmds) { return }
                     let is_ed = msg is .Ed { .. }
                     update(mut s, move msg, mut cmds)
                     settle(mut s, was, path, is_ed, mut cmds)
@@ -125,6 +80,70 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             }
             0
         }
+    }
+}
+
+/// A fresh session on `vault`, opened at Home.
+pub fn new_app(move vault: Vault, move home: str, move keys: KeyConfig, move bookmarks: Vec<str>, status: str) -> App {
+    let init_theme = keys.theme.clone()
+    let init_graph = compute_graph(vault.notes.view_of(), false, palette(init_theme))
+    let start_idx = find_note_by_title(vault.notes.view_of(), "Home") ?? 0
+    let start_body = if start_idx < vault.notes.len() { vault.notes[start_idx].body.clone() } else { "" }
+    App {
+        vault: move vault,
+        home: move home,
+        keys: move keys,
+        bookmarks: move bookmarks,
+        show_bookmarks: false,
+        show_graph: false,
+        graph: move init_graph,
+        panes: [new_pane(start_idx, .Preview, start_body)],
+        active_pane: 0,
+        split_nodes: [SplitNode.Leaf { pane_id: 0 }],
+        split_root: 0,
+        dirty_notes: Set.new(),
+        conflicts: Set.new(),
+        seen: Map.new(),
+        read_at: Map.new(),
+        editor_line: body_start(start_body),
+        editor_col: 0,
+        sel: .None,
+        drag: .None,
+        grab: .None,
+        grab_link: "",
+        press_normal: false,
+        link_on: false,
+        link_sel: 0,
+        goal_x: -1.0,
+        undo_open: false,
+        vim_insert: false,
+        vim_count: 0,
+        vim_pending: "",
+        vim_yank: "",
+        undo_note: 0,
+        undo_stack: [],
+        cmd_mode: false,
+        cmd_buf: "",
+        pick_open: false,
+        pick_q: "",
+        pick_sel: 0,
+        recent: [start_idx],
+        sidebar_row: 0,
+        sidebar_scroll: 0,
+        expanded: Set.new(),
+        insp_sel: 0,
+        history: [start_idx],
+        hist_pos: 0,
+        query: "",
+        folder: "",
+        focus: .Sidebar,
+        vim_mode: true,
+        theme: move init_theme,
+        show_sidebar: true,
+        show_inspector: true,
+        show_help: false,
+        zoomed: false,
+        status: status.clone(),
     }
 }
 
@@ -830,6 +849,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
         }
         Msg.Pick { act } => { apply_pick(mut s, move act, mut cmds) }
         Msg.AutoSave => { autosave(mut s) }
+        Msg.Watch => { check_outside(mut s) }
         Msg.Quit => {
             quit_app(mut s, mut cmds)
         }

@@ -1,0 +1,132 @@
+namespace folio
+
+// Noticing edits made outside folio (Obsidian on the phone, sync, another Mac) without a reload.
+
+/// Size and modification time: enough to tell that a file may have changed.
+@derive(Copy, std.Eq)
+pub struct FileStamp {
+    pub len: u64
+    pub ns: i64
+}
+
+/// Timer check. A change counts once two checks in a row agree on it, so a file that sync is still
+/// writing, or swaps out for a moment, is left alone. Notes with unsaved edits are never touched:
+/// saving them reports the conflict instead.
+pub fn check_outside(mut s: App) needs { std.sys.Fs, std.tasks.Tasks } {
+    if s.drag is .Some(_) { return }
+    let rels: Vec<str> = []
+    let abss: Vec<str> = []
+    let whole = collect_md_paths(s.vault.root, "", mut rels, mut abss)
+    let stamps = std.tasks.par_map(abss.view_of(), { abs => file_stamp(abs) })
+    let now: Map<str, FileStamp> = Map.new()
+    for i in 0..rels.len() {
+        if stamps[i] is .Some(st) { now.insert(rels[i].clone(), st) } else { whole = false }
+    }
+
+    let active = active_note_idx(s)
+    let known: Set<str> = Set.new()
+    let gone: u64 = 0
+    let steady = s.seen.len() > 0
+    for i in 0..s.vault.notes.len() {
+        let rel = s.vault.notes[i].rel_path.clone()
+        let _ = known.insert(rel.clone())
+        let .Some(st) = now.get_cloned(rel) else {
+            gone += 1
+            if s.seen.contains(rel) { steady = false }
+            continue
+        }
+        if s.dirty_notes.contains(i) || s.seen.get_cloned(rel) != .Some(st) || s.read_at.get_cloned(rel) == .Some(st) { continue }
+        if read_disk(s.vault.notes[i].abs_path) is .Text { text } {
+            s.read_at.insert(rel.clone(), st)
+            if s.vault.notes[i].disk == .Some(text.clone()) { continue }
+            s.vault.notes[i].body = text.clone()
+            s.vault.notes[i].disk = .Some(text.clone())
+            refresh_links(mut s.vault.notes, i)
+            // Undoing past this point would throw away the outside edit.
+            if s.undo_note == i { s.undo_stack = [] }
+            if i == active {
+                s.sel = .None
+                clamp_caret(mut s)
+                s.status = "updated: changed outside folio"
+            }
+        }
+    }
+    let added: u64 = 0
+    for rel in rels {
+        if known.contains(rel) { continue }
+        added += 1
+        if s.seen.get_cloned(rel) != now.get_cloned(rel) { steady = false }
+    }
+    s.seen = move now
+
+    // An unreadable folder (sync offline) must not look like its notes were deleted.
+    if added + gone == 0 || !whole || !steady || s.dirty_notes.len() > 0 { return }
+    if !reload_vault(mut s) { return }
+    if s.show_graph { s.graph = compute_graph(s.vault.notes.view_of(), s.graph.show_orphans, palette(s.theme)) }
+    s.status = if gone == 0 { "$added new note(s) from outside folio" }
+        else if added == 0 { "$gone note(s) removed outside folio" }
+        else { "outside folio: $added note(s) added, $gone removed" }
+}
+
+priv fn file_stamp(path: str) -> Option<FileStamp> needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(path)?
+        .Some(FileStamp { len: st.len, ns: st.modified.ns })
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+priv fn body_of(s: App, rel: str) -> str {
+    for n in s.vault.notes { if n.rel_path == rel { return n.body.clone() } }
+    "(none)"
+}
+
+test "outside edits, additions and removals show up; unsaved edits are safe" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/v/a")?
+        std.sys.write_text("/v/Home.md", "home")?
+        std.sys.write_text("/v/a/One.md", "one")?
+        std.sys.write_text("/v/a/Two.md", "two")?
+        let s = new_app(load_vault("/v"), "/h", load_key_config("/h"), [], "")
+        check_outside(mut s)
+        check_outside(mut s)
+
+        // An edit lands on the second check that sees it, links included.
+        std.sys.write_text("/v/a/One.md", "one from phone [[Two]]")?
+        check_outside(mut s)
+        assert(body_of(s, "a/One.md") == "one")
+        check_outside(mut s)
+        assert(body_of(s, "a/One.md") == "one from phone [[Two]]")
+        assert(s.vault.notes[2].backlinks.len() == 1)
+
+        // Unsaved edits win over the outside text until the user decides; nothing is overwritten.
+        s.vault.notes[2].body = "two, mine"
+        let _ = s.dirty_notes.insert(2)
+        std.sys.write_text("/v/a/Two.md", "two from phone")?
+        std.sys.write_text("/v/a/Before.md", "new")?
+        for _ in 0..3 { check_outside(mut s) }
+        autosave(mut s)
+        assert(body_of(s, "a/Two.md") == "two, mine" && s.conflicts.contains(2))
+        assert(std.sys.Fs.read_text("/v/a/Two.md")? == "two from phone")
+        assert(s.vault.notes.len() == 3)
+
+        // Once settled, the new note appears and the open tab still shows the same note.
+        s.panes[0].tabs = [2]
+        load_theirs(mut s)
+        check_outside(mut s)
+        check_outside(mut s)
+        assert(s.vault.notes.len() == 4 && s.vault.notes[active_note_idx(s)].rel_path == "a/Two.md")
+
+        // A file missing for one check only is not a removal.
+        std.sys.Fs.remove("/v/a/One.md")?
+        check_outside(mut s)
+        std.sys.write_text("/v/a/One.md", "one from phone [[Two]]")?
+        check_outside(mut s)
+        assert(s.vault.notes.len() == 4)
+        std.sys.Fs.remove("/v/a/One.md")?
+        check_outside(mut s)
+        check_outside(mut s)
+        assert(s.vault.notes.len() == 3 && body_of(s, "a/One.md") == "(none)")
+    }
+}

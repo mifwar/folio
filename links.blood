@@ -47,9 +47,11 @@ pub fn add_backlinks(mut notes: Vec<Note>, src: u64) {
     }
 }
 
-/// Reads the links of an edited note again, keeping everyone's backlinks right.
+/// Reads the links and tags of an edited note again, keeping everyone's backlinks right.
 pub fn refresh_links(mut notes: Vec<Note>, src: u64) {
-    let now = extract_wikilinks(split_frontmatter(notes[src].body).1)
+    let parts = split_frontmatter(notes[src].body)
+    notes[src].tags = all_tags(parts.0, parts.1)
+    let now = extract_wikilinks(parts.1)
     if now == notes[src].links { return }
     for i in 0..notes.len() {
         let keep: Vec<u64> = []

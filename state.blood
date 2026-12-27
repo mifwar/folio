@@ -88,6 +88,7 @@ pub enum Msg {
     JumpHeading { line_idx: u64 }
     Reload
     AutoSave
+    Watch
     Pick { act: PickAct }
     Quit
 }
@@ -107,6 +108,9 @@ pub struct App {
     pub dirty_notes: Set<u64>
     /// Edited notes whose file changed outside folio; autosave leaves them to the user.
     pub conflicts: Set<u64>
+    /// Vault files at the last outside-change check, and as they were when last read.
+    pub seen: Map<str, FileStamp>
+    pub read_at: Map<str, FileStamp>
     pub editor_line: u64
     pub editor_col: u64
     /// Selection anchor (line, col); the caret is the other end.
