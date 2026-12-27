@@ -458,6 +458,7 @@ priv fn sync_tree_scroll(mut s: App, total_rows: u64) {
 }
 
 pub fn reveal_folder(mut s: App, folder: str) {
+    s.zoomed = false
     s.show_sidebar = true
     s.show_bookmarks = false
     s.query = ""
@@ -529,11 +530,12 @@ test "a folder in the path opens in the file list, past any filter" {
         std.sys.write_text("/v/01 Project/Garden/Plan.md", "x")?
         let s = fresh_app()
         s.show_sidebar = false
+        s.zoomed = true
         s.folder = "04 Archive"
         s.query = "zzz"
         reveal_folder(mut s, "01 Project/Garden")
         let rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
-        assert(s.show_sidebar && rows[s.sidebar_row].folder == "01 Project/Garden" && rows[s.sidebar_row + 1].label == "Plan")
+        assert(s.show_sidebar && !s.zoomed && rows[s.sidebar_row].folder == "01 Project/Garden" && rows[s.sidebar_row + 1].label == "Plan")
 
         // `-` from the note, then twice more from the list: it stops at the outermost folder.
         let plan: u64 = if s.vault.notes[0].title == "Plan" { 0 } else { 1 }
