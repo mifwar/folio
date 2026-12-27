@@ -79,216 +79,6 @@ priv fn ph_chip_btn(
     }
 }
 
-pub fn draw_highlighted_line(
-    mut v: ui.View<Msg>,
-    key: str,
-    text: str,
-    query: str,
-    base_style: ui.StyleId,
-    hi_style: ui.StyleId,
-) {
-    let q = query.trim()
-    if !q.is_empty() {
-        if find_icase(text, q) is .Some(pos) {
-            let end = pos + q.len()
-            v.row(key, ui.Box { w: .Fill, gap: 0.0, align: .Center }) { mut v =>
-                if pos > 0 {
-                    let pre: str = "${text[0..pos]}"
-                    v.text("${key}_a", pre, base_style)
-                }
-                let mid: str = "${text[pos..end]}"
-                v.row("${key}_mw", ui.Box { w: .Hug, align: .Center, style: hi_style }) { mut v =>
-                    v.text("${key}_m", mid, hi_style)
-                }
-                if end < text.len() {
-                    let suf: str = "${text[end..text.len()]}"
-                    v.text("${key}_b", suf, base_style)
-                }
-            }
-            return
-        }
-    }
-    v.text(key, text, base_style)
-}
-
-priv fn draw_inline_editor(
-    mut v: ui.View<Msg>,
-    body: str,
-    note_idx: u64,
-    pane_id: u64,
-    cursor_line: Option<u64>,
-    cursor_col: u64,
-    cur_field: ui.TextField,
-    is_insert: bool,
-    p: Palette,
-) {
-    let lines = split_lines_exact(body)
-    let mono = ui.Font.sized(12.5, ui.FACE_MONO)
-    let gutter_font = ui.Font.aligned(11.5, ui.FACE_TABULAR_MONO, ui.TextAlign.Right)
-    let gutter_cur_font = ui.Font.aligned(11.5, ui.FACE_TABULAR_MONO, ui.TextAlign.Right)
-    let st_plain = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        hover_bg: .Some(p.surface0),
-        color: .Some(p.text),
-        pad: ui.Insets.xy(8.0, 2.0),
-        font: mono,
-    })
-    let st_hdr = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        hover_bg: .Some(p.surface0),
-        color: .Some(p.sapphire),
-        pad: ui.Insets.xy(8.0, 2.0),
-        font: mono,
-    })
-    let st_list = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        hover_bg: .Some(p.surface0),
-        color: .Some(p.lavender),
-        pad: ui.Insets.xy(8.0, 2.0),
-        font: mono,
-    })
-    let st_meta_ln = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        hover_bg: .Some(p.surface0),
-        color: .Some(p.peach),
-        pad: ui.Insets.xy(8.0, 2.0),
-        font: mono,
-    })
-    let st_code_ln = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        hover_bg: .Some(p.surface0),
-        color: .Some(p.green),
-        pad: ui.Insets.xy(8.0, 2.0),
-        font: mono,
-    })
-    let st_comment_ln = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        hover_bg: .Some(p.surface0),
-        color: .Some(p.overlay),
-        pad: ui.Insets.xy(8.0, 2.0),
-        font: mono,
-    })
-    let st_cur_normal = v.style(ui.Style {
-        bg: .Some(p.surface0),
-        color: .Some(p.text),
-        pad: ui.Insets.xy(8.0, 2.0),
-        font: mono,
-    })
-    let st_cur_insert = v.style(ui.Style {
-        bg: .Some(p.surface0),
-        color: .Some(p.text),
-        pad: ui.Insets.xy(8.0, 2.0),
-        font: mono,
-    })
-    let st_bar_cur = v.style(ui.Style {
-        bg: .Some(if is_insert { p.peach } else { p.lavender }),
-    })
-    let st_bar_idle = v.style(ui.Style {
-        bg: .Some(p.mantle),
-    })
-    let st_cur_row = v.style(ui.Style {
-        bg: .Some(p.surface0),
-        pad: ui.Insets.xy(8.0, 2.0),
-    })
-    let st_cur_txt = v.style(ui.Style {
-        color: .Some(p.text),
-        font: mono,
-    })
-    let st_cur_blk = v.style(ui.Style {
-        bg: .Some(p.lavender),
-        color: .Some(p.crust),
-        font: mono,
-    })
-    let caret_color = p.lavender
-    let st_lno = v.style(ui.Style {
-        color: .Some(p.overlay),
-        pad: ui.Insets.xy(4.0, 2.0),
-        font: gutter_font,
-    })
-    let st_lno_cur = v.style(ui.Style {
-        color: .Some(if is_insert { p.peach } else { p.lavender }),
-        pad: ui.Insets.xy(4.0, 2.0),
-        font: gutter_cur_font,
-    })
-    let st_add = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        hover_bg: .Some(p.surface0),
-        radius: 5.0,
-        color: .Some(p.overlay),
-        pad: ui.Insets.xy(8.0, 4.0),
-        font: mono,
-    })
-
-    let in_code = false
-    let max_lines = if lines.len() > 160 { 160u64 } else { lines.len() }
-    for i in 0..max_lines {
-        let .Some(ln) = lines.get_view(i) else { continue }
-        let t = ln.trim()
-        if t.starts_with("```") { in_code = !in_code }
-        let is_cur = cursor_line == .Some(i)
-        let ln_style = if is_cur {
-            if is_insert { st_cur_insert } else { st_cur_normal }
-        } else if in_code || t.starts_with("```") {
-            st_code_ln
-        } else if t.starts_with("#") {
-            st_hdr
-        } else if t.contains("%%") {
-            st_comment_ln
-        } else if t.starts_with("- ") || t.starts_with("* ") {
-            st_list
-        } else if t == "---" || t.starts_with("tags:") {
-            st_meta_ln
-        } else {
-            st_plain
-        }
-        let ni = note_idx
-        let li = i
-        v.row("ed_${pane_id}_${note_idx}_$i", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
-            v.rect("ebar_${pane_id}_${note_idx}_$i", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 22.0 }, style: if is_cur { st_bar_cur } else { st_bar_idle } })
-            v.text_box("elno_${pane_id}_${note_idx}_$i", "${i + 1}", .Fixed { pt: 28.0 }, .Hug, if is_cur { st_lno_cur } else { st_lno })
-            if is_cur && !is_insert {
-                let col = utf8_floor(ln, clamp_normal_col(cursor_col, ln.len()))
-                let col_end = utf8_next(ln, col)
-                let pre: str = if col > 0 { "${ln[0..col]}" } else { "" }
-                let ch_under: str = if col < col_end { "${ln[col..col_end]}" } else { " " }
-                let suf: str = if col_end < ln.len() { "${ln[col_end..ln.len()]}" } else { "" }
-                let cc = caret_color
-                v.row("cur_n_${pane_id}_${note_idx}_$i", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, gap: 0.0, align: .Center, style: st_cur_row }) { mut v =>
-                    if !pre.is_empty() {
-                        v.text("cur_pre_${pane_id}_$i", pre, st_cur_txt)
-                    }
-                    v.canvas("cur_blink_${pane_id}_$i", ui.Size { w: 2.0, h: 15.0 }) { mut c, t =>
-                        if (t.ns / 530_000_000) % 2 == 0 {
-                            let a = ui.canvas.Pt { x: 0.0, y: 0.0 }
-                            let b = ui.canvas.Pt { x: 2.0, y: 0.0 }
-                            let d = ui.canvas.Pt { x: 2.0, y: 15.0 }
-                            let e = ui.canvas.Pt { x: 0.0, y: 15.0 }
-                            c.tri_solid(a, b, d, cc, 0)
-                            c.tri_solid(a, d, e, cc, 0)
-                        }
-                    }
-                    v.row("cur_ch_w_${pane_id}_$i", ui.Box { w: .Hug, h: .Fixed { pt: 16.0 }, align: .Center, style: st_cur_blk }) { mut v =>
-                        v.text("cur_ch_${pane_id}_$i", ch_under, st_cur_blk)
-                    }
-                    if !suf.is_empty() {
-                        v.text("cur_suf_${pane_id}_$i", suf, st_cur_txt)
-                    }
-                }
-            } else if is_cur {
-                v.text_field("ef_${pane_id}_${note_idx}_$i", "", cur_field, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: ln_style }, { move ch =>
-                    Msg.EditActiveField { note_idx: ni, line_idx: li, change: move ch }
-                })
-            } else {
-                v.field("ef_${pane_id}_${note_idx}_$i", "", ln, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, style: ln_style }, { move next =>
-                    Msg.EditLine { note_idx: ni, line_idx: li, text: move next }
-                })
-            }
-        }
-    }
-    v.button_styled("ed_add_${pane_id}_$note_idx", "+ add line", st_add, Msg.AppendLine { note_idx: note_idx })
-}
-
-
 priv fn draw_editor_pane(
     mut v: ui.View<Msg>,
     s: App,
@@ -297,6 +87,9 @@ priv fn draw_editor_pane(
     focused: bool,
     can_close: bool,
     p: Palette,
+    m: Metrics,
+    w: f32,
+    h: f32,
 ) {
     let st_pane = v.style(ui.Style {
         bg: .Some(p.base),
@@ -357,17 +150,6 @@ priv fn draw_editor_pane(
         animate: true,
     })
     let st_status = v.style(ui.Style { color: .Some(p.yellow), font: ui.Font.sized(11.5, 0) })
-    let st_split_raw = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        pad: ui.Insets.xy(6.0, 8.0),
-        animate: true,
-    })
-    let st_split_prev = v.style(ui.Style {
-        bg: .Some(p.base),
-        pad: ui.Insets.xy(18.0, 8.0),
-        animate: true,
-    })
-
     let ni = pane_note_idx(pane)
     let st_pane_act = v.style(ui.Style {
         bg: .Some(p.base),
@@ -379,7 +161,7 @@ priv fn draw_editor_pane(
 
     v.col("pane_$pane_id", ui.Box { w: .Fill, h: .Fill, gap: 8.0, style: st_pane }) { mut v =>
         // TAB BAR + REX-STYLE PER-PANE SPLIT/CLOSE CONTROLS
-        v.row("tabbar_$pane_id", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+        v.row("tabbar_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
             v.row("tabbar_l_$pane_id", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
                 let max_tabs = if pane.tabs.len() > 6 { 6u64 } else { pane.tabs.len() }
                 for ti in 0..max_tabs {
@@ -412,19 +194,18 @@ priv fn draw_editor_pane(
 
         if ni < s.vault.notes.len() {
             let .Some(note) = s.vault.notes.get_view(ni) else { return }
-            let (_, preview_body) = split_frontmatter(note.body)
             let words = count_words(note.body)
             let mins = if words < 200 { 1u64 } else { (words + 199) / 200 }
             let hits = count_query_matches(note.body, s.query)
             let is_dirty = s.dirty_notes.contains(ni)
 
-            v.row("hdr_$pane_id", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("hdr_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
                 v.text("title_${pane_id}_$ni", note.title, st_title)
                 if is_dirty {
-                    v.button_styled("save_$pane_id", "Save · ⌘S", st_save_btn, Msg.SaveNote)
+                    v.button_styled("save_$pane_id", if s.conflicts.contains(ni) { "Changed outside folio · :w! / :e!" } else { "Save · ⌘S" }, st_save_btn, Msg.SaveNote)
                 }
             }
-            v.row("meta_$pane_id", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.row("meta_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, gap: 8.0, align: .Center }) { mut v =>
                 v.text("mpw_$pane_id", "${note.folder}  ·  $words words  ·  ${mins}m read", st_pill_meta)
                 let max_t = if note.tags.len() > 5 { 5u64 } else { note.tags.len() }
                 for ti in 0..max_t {
@@ -437,27 +218,16 @@ priv fn draw_editor_pane(
             }
             v.rect("hr_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
 
-            let cur_ln: Option<u64> = if focused { .Some(s.editor_line) } else { .None }
-            if pane.view_mode == .Preview {
-                let il: Option<u64> = if focused { s.inline_edit_line } else { .None }
-                v.scroll("sc_p_$pane_id", ui.Box { w: .Fill, h: .Fill, gap: 2.0, align: .Center }) { mut v =>
-                    v.col("sc_p_col_$pane_id", ui.Box { w: .Fill, max_w: 780.0, gap: 3.0 }) { mut v =>
-                        draw_rich_markdown(mut v, note.body, ni, pane_id, s.query, il, true, p)
-                    }
-                }
-            } else if pane.view_mode == .Edit {
-                v.scroll("sc_e_$pane_id", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_split_raw }) { mut v =>
-                    draw_inline_editor(mut v, note.body, ni, pane_id, cur_ln, s.editor_col, s.cur_field, s.vim_insert, p)
-                }
-            } else {
-                v.row("sp_$pane_id", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-                    v.scroll("sp_e_$pane_id", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: st_split_raw }) { mut v =>
-                        draw_inline_editor(mut v, note.body, ni, pane_id, cur_ln, s.editor_col, s.cur_field, s.vim_insert, p)
-                    }
+            // Pane padding (56 x 24), the five fixed rows above and the 8pt gaps between them.
+            let dw = w - 56.0
+            let dh = if h > 260.0 { h - 148.0 } else { 112.0 }
+            let split = pane.view_mode == .Split
+            let ew = if split { (dw - 17.0) * 0.5 } else { dw }
+            v.row("edrow_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: dh }, gap: 8.0 }) { mut v =>
+                draw_doc(mut v, s, pane_id, ew, dh, pane.view_mode != .Preview, true, p, m)
+                if split {
                     v.rect("sp_div_$pane_id", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: st_hr })
-                    v.scroll("sp_p_$pane_id", ui.Box { w: .Fill, h: .Fill, gap: 2.0, style: st_split_prev }) { mut v =>
-                        draw_rich_markdown(mut v, note.body, ni, pane_id, s.query, .None, false, p)
-                    }
+                    draw_doc(mut v, s, pane_id, ew, dh, false, false, p, m)
                 }
             }
         } else {
@@ -472,6 +242,9 @@ priv fn draw_split_tree(
     node_idx: u64,
     can_close: bool,
     p: Palette,
+    m: Metrics,
+    w: f32,
+    h: f32,
 ) {
     if node_idx >= s.split_nodes.len() { return }
     let .Some(node) = s.split_nodes.get_view(node_idx) else { return }
@@ -485,7 +258,7 @@ priv fn draw_split_tree(
         .Leaf { pane_id } => {
             if pane_id < s.panes.len() {
                 let is_foc = s.focus == .Editor && s.active_pane == pane_id
-                draw_editor_pane(mut v, s, s.panes[pane_id], pane_id, is_foc, can_close, p)
+                draw_editor_pane(mut v, s, s.panes[pane_id], pane_id, is_foc, can_close, p, m, w, h)
             }
         }
         .Branch { dir, ratio, first, second } => {
@@ -497,7 +270,7 @@ priv fn draw_split_tree(
                         ui.GridTrack.fixed(5.0),
                         ui.GridTrack.fr(1.0 - ratio),
                     ]) { mut v =>
-                        draw_split_tree(mut v, s, first, can_close, p)
+                        draw_split_tree(mut v, s, first, can_close, p, m, (w - 5.0) * ratio, h)
                         v.row("hdl_h_$node_idx", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fill, style: st_handle }) { mut v =>
                             v.on_drag({ ev =>
                                 if ev.kind == .Move {
@@ -507,14 +280,14 @@ priv fn draw_split_tree(
                                 }
                             })
                         }
-                        draw_split_tree(mut v, s, second, can_close, p)
+                        draw_split_tree(mut v, s, second, can_close, p, m, (w - 5.0) * (1.0 - ratio), h)
                     }
                 }
                 .Vertical => {
-                    let top_h = ratio * 680.0
+                    let top_h = ratio * (h - 5.0)
                     v.col("sp_v_$node_idx", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
                         v.row("sp_vt_$node_idx", ui.Box { w: .Fill, h: .Fixed { pt: top_h } }) { mut v =>
-                            draw_split_tree(mut v, s, first, can_close, p)
+                            draw_split_tree(mut v, s, first, can_close, p, m, w, top_h)
                         }
                         v.row("hdl_v_$node_idx", ui.Box { w: .Fill, h: .Fixed { pt: 5.0 }, style: st_handle }) { mut v =>
                             v.on_drag({ ev =>
@@ -526,7 +299,7 @@ priv fn draw_split_tree(
                             })
                         }
                         v.row("sp_vb_$node_idx", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                            draw_split_tree(mut v, s, second, can_close, p)
+                            draw_split_tree(mut v, s, second, can_close, p, m, w, h - 5.0 - top_h)
                         }
                     }
                 }

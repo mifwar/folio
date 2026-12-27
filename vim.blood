@@ -27,7 +27,7 @@ pub fn apply_line_range_op(
         s.vim_yank = std.text.join(yanked, "\n")
         clipboard_copy(s.vim_yank)
         s.editor_line = start
-        sync_cur_field(mut s)
+        clamp_caret(mut s)
         s.status = "${yanked.len()} line(s) yanked"
         return
     }
@@ -53,14 +53,11 @@ pub fn apply_line_range_op(
     if op == "c" {
         s.editor_col = 0
         s.vim_insert = true
-        sync_cur_field(mut s)
-        let pid = active_pane_id(s)
-        let vm = active_view_mode(s)
-        if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-        cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
+        clamp_caret(mut s)
+        enter_insert(mut s, mut cmds)
         s.status = "change ${yanked.len()} line(s)"
     } else {
-        sync_cur_field(mut s)
+        clamp_caret(mut s)
         s.status = "${yanked.len()} line(s) deleted"
     }
 }
@@ -68,21 +65,9 @@ pub fn apply_line_range_op(
 pub fn save_active_note(mut s: App) -> bool needs { std.sys.Fs } {
     let ni = active_note_idx(s)
     if ni >= s.vault.notes.len() { return false }
-    let abs = s.vault.notes[ni].abs_path.clone()
-    let body = s.vault.notes[ni].body.clone()
-    let ok = try {
-        std.sys.write_text(abs, body)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-    }
-    if ok {
-        let _ = s.dirty_notes.remove(ni)
-        s.status = "\"${s.vault.notes[ni].rel_path}\" written"
-    } else {
-        s.status = "E212: save failed"
-    }
-    ok
+    if !save_note(mut s, ni, false) { return false }
+    s.status = "\"${s.vault.notes[ni].rel_path}\" written"
+    true
 }
 
 pub fn create_blank_note(mut s: App, pane: u64) {
@@ -100,6 +85,7 @@ pub fn create_blank_note(mut s: App, pane: u64) {
         title: title.clone(),
         folder: "00 Quick Notes",
         body: "# $title\n\n",
+        disk: .None,
         links: [],
         tags: [],
         backlinks: [],
@@ -113,13 +99,12 @@ pub fn create_blank_note(mut s: App, pane: u64) {
         s.active_pane = target
         s.focus = .Editor
     }
-    s.inline_edit_line = .None
     s.editor_line = 0
     s.editor_col = 0
     s.vim_insert = false
     s.show_help = false
-    sync_cur_field(mut s)
-    s.status = "created $title (⌘S or :w to save)"
+    clamp_caret(mut s)
+    s.status = "created $title"
 }
 
 pub fn open_path_external(path: str) needs { std.sys.Process } {
@@ -140,6 +125,11 @@ pub fn handle_ex_command(
 ) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     if raw_cmd == "w" {
         let _ = save_active_note(mut s)
+    } else if raw_cmd == "w!" {
+        let ni = active_note_idx(s)
+        if ni < s.vault.notes.len() && save_note(mut s, ni, true) { s.status = "\"${s.vault.notes[ni].rel_path}\" written" }
+    } else if raw_cmd == "e!" {
+        load_theirs(mut s)
     } else if raw_cmd == "q!" {
         cmds.quit()
     } else if raw_cmd == "q" {
@@ -150,10 +140,10 @@ pub fn handle_ex_command(
         } else if live_pane_ids(s).len() > 1 {
             close_pane_at(mut s, pid)
         } else {
-            cmds.quit()
+            quit_app(mut s, mut cmds)
         }
     } else if raw_cmd == "wq" || raw_cmd == "x" {
-        let _ = save_active_note(mut s)
+        if !save_active_note(mut s) { return }
         let pid = active_pane_id(s)
         let p_tabs = if pid < s.panes.len() { s.panes[pid].tabs.len() } else { 0 }
         if p_tabs > 1 {
@@ -162,10 +152,10 @@ pub fn handle_ex_command(
         } else if live_pane_ids(s).len() > 1 {
             close_pane_at(mut s, pid)
         } else {
-            cmds.quit()
+            quit_app(mut s, mut cmds)
         }
     } else if raw_cmd == "e" || raw_cmd == "reload" {
-        s.vault = load_vault(s.vault.root)
+        if !reload_vault(mut s) { return }
         s.keys = load_key_config(s.home)
         s.theme = s.keys.theme.clone()
         s.status = "reloaded vault & config"
@@ -228,7 +218,7 @@ pub fn handle_ex_command(
             let target = if n == 0 { 0u64 } else if n - 1 >= cnt { cnt - 1 } else { n - 1 }
             s.editor_line = target
             s.focus = .Editor
-            sync_cur_field(mut s)
+            clamp_caret(mut s)
             s.status = "line ${target + 1}"
         }
     } else if !raw_cmd.is_empty() {
@@ -266,13 +256,11 @@ pub fn handle_vim_motion(mut s: App, kind: u8, mut cmds: ui.Cmds<Msg>) {
     if ni >= s.vault.notes.len() { return }
     let ln = active_line_text(s)
     let n = ln.len()
-    let pid = active_pane_id(s)
-    let vm = active_view_mode(s)
     if (pend == "d" || pend == "c") && (kind == 2 || kind == 5) {
         let lines = split_lines_exact(s.vault.notes[ni].body)
         if s.editor_line >= lines.len() { return }
         push_undo(mut s, ni)
-        let start_c = clamp_normal_col(s.editor_col, n)
+        let start_c = utf8_floor(ln, clamp_normal_col(s.editor_col, n))
         let end_c = if kind == 2 {
             n
         } else {
@@ -296,74 +284,72 @@ pub fn handle_vim_motion(mut s: App, kind: u8, mut cmds: ui.Cmds<Msg>) {
         if pend == "c" {
             s.vim_insert = true
             s.editor_col = start_c
-            sync_cur_field(mut s)
-            if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-            cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
+            clamp_caret(mut s)
+            enter_insert(mut s, mut cmds)
         } else {
             s.editor_col = clamp_normal_col(start_c, next_ln.len())
-            sync_cur_field(mut s)
+            clamp_caret(mut s)
         }
         return
     }
     if kind == 0 {
         s.editor_col = 0
-        sync_cur_field(mut s)
+        clamp_caret(mut s)
     } else if kind == 1 {
         let c: u64 = 0
         while c < n && (ln.byte(c) == ' ' || ln.byte(c) == '\t') { c += 1 }
         s.editor_col = c
-        sync_cur_field(mut s)
+        clamp_caret(mut s)
     } else if kind == 2 {
         s.editor_col = clamp_normal_col(n, n)
-        sync_cur_field(mut s)
+        clamp_caret(mut s)
     } else if kind == 3 {
         if s.editor_col >= cnt { s.editor_col -= cnt } else { s.editor_col = 0 }
-        sync_cur_field(mut s)
+        clamp_caret(mut s)
     } else if kind == 4 {
-        s.editor_col = clamp_normal_col(s.editor_col + cnt, n)
-        sync_cur_field(mut s)
+        let c = s.editor_col
+        for _ in 0..cnt { c = utf8_next(ln, c) }
+        s.editor_col = clamp_normal_col(c, n)
+        clamp_caret(mut s)
     } else if kind == 5 {
-        let c = clamp_normal_col(s.editor_col, n)
+        let c = utf8_floor(ln, clamp_normal_col(s.editor_col, n))
         for _ in 0..cnt {
             while c < n && is_word_byte(ln.byte(c)) { c += 1 }
             while c < n && !is_word_byte(ln.byte(c)) { c += 1 }
         }
         s.editor_col = clamp_normal_col(c, n)
-        sync_cur_field(mut s)
+        clamp_caret(mut s)
     } else if kind == 6 {
-        let c = clamp_normal_col(s.editor_col, n)
+        let c = utf8_floor(ln, clamp_normal_col(s.editor_col, n))
         for _ in 0..cnt {
             if c > 0 { c -= 1 }
             while c > 0 && !is_word_byte(ln.byte(c)) { c -= 1 }
             while c > 0 && is_word_byte(ln.byte(c - 1)) { c -= 1 }
         }
         s.editor_col = c
-        sync_cur_field(mut s)
+        clamp_caret(mut s)
     } else if kind == 7 {
         s.vim_insert = true
         s.editor_col = n
-        sync_cur_field(mut s)
-        if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-        cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
+        clamp_caret(mut s)
+        enter_insert(mut s, mut cmds)
     } else if kind == 8 {
         let c: u64 = 0
         while c < n && (ln.byte(c) == ' ' || ln.byte(c) == '\t') { c += 1 }
         s.vim_insert = true
         s.editor_col = c
-        sync_cur_field(mut s)
-        if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-        cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
+        clamp_caret(mut s)
+        enter_insert(mut s, mut cmds)
     } else if kind == 9 {
         s.vim_insert = true
-        if s.editor_col < n { s.editor_col += 1 }
-        sync_cur_field(mut s)
-        if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-        cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
+        s.editor_col = utf8_next(ln, s.editor_col)
+        clamp_caret(mut s)
+        enter_insert(mut s, mut cmds)
     } else if kind == 10 || kind == 11 {
         let lines = split_lines_exact(s.vault.notes[ni].body)
         if s.editor_line >= lines.len() { return }
         push_undo(mut s, ni)
-        let cut_at = clamp_normal_col(s.editor_col, n)
+        let cut_at = utf8_floor(ln, clamp_normal_col(s.editor_col, n))
         let pre: str = "${ln[0..cut_at]}"
         let out: Vec<str> = []
         for i in 0..lines.len() {
@@ -375,12 +361,11 @@ pub fn handle_vim_motion(mut s: App, kind: u8, mut cmds: ui.Cmds<Msg>) {
         if kind == 11 {
             s.vim_insert = true
             s.editor_col = cut_at
-            sync_cur_field(mut s)
-            if vm == .Preview { s.inline_edit_line = .Some(s.editor_line) }
-            cmds.focus(editor_field_id(s, pid, vm, ni, s.editor_line))
+            clamp_caret(mut s)
+            enter_insert(mut s, mut cmds)
         } else {
             s.editor_col = clamp_normal_col(cut_at, pre.len())
-            sync_cur_field(mut s)
+            clamp_caret(mut s)
         }
     }
 }

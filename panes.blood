@@ -83,7 +83,7 @@ pub fn split_pane_at(mut s: App, target_pane: u64, dir: SplitDir) {
     let cur_ni = if target_pane < s.panes.len() { pane_note_idx(s.panes[target_pane]) } else { 0 }
     let cur_vm = if target_pane < s.panes.len() { s.panes[target_pane].view_mode } else { ViewMode.Preview }
     let new_pane_id = s.panes.len()
-    s.panes.push(EditorPane { tabs: [cur_ni], active_tab: 0, view_mode: cur_vm })
+    s.panes.push(new_pane(cur_ni, cur_vm, s.vault.notes[cur_ni].body))
 
     let first_idx = s.split_nodes.len()
     s.split_nodes.push(SplitNode.Leaf { pane_id: target_pane })
@@ -95,10 +95,14 @@ pub fn split_pane_at(mut s: App, target_pane: u64, dir: SplitDir) {
         first: first_idx,
         second: second_idx,
     }
-    s.active_pane = new_pane_id
+    let at = (s.editor_line, s.editor_col)
+    activate_pane(mut s, new_pane_id)
+    s.editor_line = at.0
+    s.editor_col = at.1
+    s.panes[new_pane_id].follow = true
     s.focus = .Editor
     s.vim_insert = false
-    sync_cur_field(mut s)
+    clamp_caret(mut s)
     s.status = if dir == .Horizontal { "split pane right" } else { "split pane down" }
 }
 
@@ -111,10 +115,10 @@ pub fn close_pane_at(mut s: App, target_pane: u64) {
 
     let next_live = live_pane_ids(s)
     if next_live.len() > 0 {
-        s.active_pane = next_live[0]
+        activate_pane(mut s, next_live[0])
         s.focus = .Editor
         s.vim_insert = false
-        sync_cur_field(mut s)
+        clamp_caret(mut s)
     }
     s.status = "closed pane"
 }
@@ -165,8 +169,8 @@ pub fn step_focus_rex(mut s: App, dir: i64) {
         s.focus = .Inspector
     } else {
         s.focus = .Editor
-        s.active_pane = target.to_u64()
-        sync_cur_field(mut s)
+        activate_pane(mut s, target.to_u64())
+        clamp_caret(mut s)
     }
 }
 
