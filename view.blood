@@ -48,6 +48,7 @@ priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cm
     v.key(.Escape, none, Msg.EscapeAction)
     v.key(.Char { ch: 'k' }, cmd, Msg.FocusSearch)
     v.key(.Char { ch: 'f' }, cmd, Msg.FocusSearch)
+    v.key(.Char { ch: 'f' }, cmd_shift, Msg.FocusSearch)
     v.key(.Char { ch: '[' }, cmd, Msg.NavBack)
     v.key(.Char { ch: ']' }, cmd, Msg.NavForward)
     v.key(.Char { ch: '\\' }, cmd, Msg.ToggleSidebar)
@@ -412,7 +413,7 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                         }
                     }
 
-                    v.field("search", "Search notes (⌘K or /)...", s.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: st_field }, { move q =>
+                    v.field("search", "Search notes (⇧⌘F or /)...", s.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: st_field }, { move q =>
                         Msg.SetQuery { text: move q }
                     })
 
@@ -575,11 +576,12 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                         v.text("hk_s2", "VIM EDITING & VIEW", st_section)
                         v.row("hk5", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5k", "j / k / g / G", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5v", "Move line cursor in Editor (or tree in Sidebar)", st_hk_v) }
                         v.row("hk5b", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5bk", "i / a / Enter / ${s.keys.escape_seq} / Esc", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5bv", "Enter INSERT mode on cursor line / Exit to NORMAL", st_hk_v) }
-                        v.row("hk5c", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5ck", "dd / yy / cc / p / P / u", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5cv", "Delete / Yank / Change line · Paste below/above · Undo", st_hk_v) }
+                        v.row("hk5c", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5ck", "dd / yy / cc / p / u / Space", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5cv", "Delete / Yank / Change line · Paste · Undo · Toggle checkbox", st_hk_v) }
                         v.row("hk5d", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5dk", ":w / :q / :wq / :<line>", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5dv", "Ex commands (:new, :sp, :vsp, :theme, :keys, :12)", st_hk_v) }
                         v.row("hk6", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk6k", "e / m / ⌘S", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk6v", "Cycle Preview / Split / Edit  ·  Save to disk", st_hk_v) }
+                        v.row("hk7r", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk7rk", "⇧⌘R / F2", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk7rv", "Rename this note", st_hk_v) }
                         v.row("hk7a", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk7ak", "⌘O", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk7av", "Quick switcher: find or create a note  ·  ⇧⌘O open in default app", st_hk_v) }
-                        v.row("hk7", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk7k", "/  or  ⌘K", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk7v", "Search notes + yellow inline highlight", st_hk_v) }
+                        v.row("hk7", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk7k", "/  or  ⇧⌘F", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk7v", "Search notes + yellow inline highlight", st_hk_v) }
                         v.row("hk8", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk8k", "t / ⇧⌘V / ⌘Q", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk8v", "Dark/Light theme / Vim mode / Quit", st_hk_v) }
                         v.rect("hk_hr2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
                         v.row("hk_cfg", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
