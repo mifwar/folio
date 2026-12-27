@@ -54,7 +54,8 @@ priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cm
     v.key(.Char { ch: 'i' }, cmd, Msg.ToggleInspector)
     v.key(.Char { ch: 'e' }, cmd, Msg.CycleViewMode)
     v.key(.Char { ch: 'r' }, cmd, Msg.Reload)
-    v.key(.Char { ch: 'o' }, cmd, Msg.OpenExternal)
+    v.key(.Char { ch: 'o' }, cmd, Msg.Pick { act: .Open })
+    v.key(.Char { ch: 'o' }, cmd_shift, Msg.OpenExternal)
     v.key(.Char { ch: 'q' }, cmd, Msg.Quit)
     v.key(.Char { ch: 'v' }, cmd_shift, Msg.ToggleVim)
     v.key(.Char { ch: 'd' }, cmd_shift, Msg.ToggleTheme)
@@ -127,6 +128,13 @@ priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cm
 }
 
 fn draw(s: App, mut v: ui.View<Msg>) {
+    v.stack("app", ui.Box.fill()) { mut v =>
+        draw_shell(s, mut v)
+        draw_switcher(mut v, s, palette(s.theme))
+    }
+}
+
+priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
     let editing = s.focus == .Editor && !s.show_help && !s.show_graph
     bind_shortcuts(mut v, s.vim_mode, s.vim_insert, s.cmd_mode, s.keys, editing)
     let p = palette(s.theme)
@@ -570,6 +578,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                         v.row("hk5c", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5ck", "dd / yy / cc / p / P / u", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5cv", "Delete / Yank / Change line · Paste below/above · Undo", st_hk_v) }
                         v.row("hk5d", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5dk", ":w / :q / :wq / :<line>", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5dv", "Ex commands (:new, :sp, :vsp, :theme, :keys, :12)", st_hk_v) }
                         v.row("hk6", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk6k", "e / m / ⌘S", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk6v", "Cycle Preview / Split / Edit  ·  Save to disk", st_hk_v) }
+                        v.row("hk7a", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk7ak", "⌘O", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk7av", "Quick switcher: find or create a note  ·  ⇧⌘O open in default app", st_hk_v) }
                         v.row("hk7", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk7k", "/  or  ⌘K", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk7v", "Search notes + yellow inline highlight", st_hk_v) }
                         v.row("hk8", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk8k", "t / ⇧⌘V / ⌘Q", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk8v", "Dark/Light theme / Vim mode / Quit", st_hk_v) }
                         v.rect("hk_hr2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })

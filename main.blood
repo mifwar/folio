@@ -67,6 +67,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             undo_stack: [],
             cmd_mode: false,
             cmd_buf: "",
+            pick_open: false,
+            pick_q: "",
+            pick_sel: 0,
+            recent: [start_idx],
             sidebar_row: 0,
             sidebar_scroll: 0,
             expanded: Set.new(),
@@ -137,13 +141,19 @@ priv fn settle(mut s: App, was: (u64, u64, u64, u64), was_path: str, is_ed: bool
     } else if (pid, ni, s.editor_line, s.editor_col) != was {
         s.panes[pid].follow = true
     }
+    if s.recent.len() == 0 || s.recent[s.recent.len() - 1] != ni {
+        let keep: Vec<u64> = []
+        for r in s.recent { if r != ni { keep.push(r) } }
+        keep.push(ni)
+        s.recent = move keep
+    }
     if !is_ed {
         s.goal_x = -1.0
         s.sel = .None
     }
     // Clicking a toolbar button takes keyboard focus; typing mode takes it back. Never after an
     // editor message: re-focusing mid-frame would drop the rest of a fast burst of typing.
-    if !is_ed && s.vim_insert && s.focus == .Editor && !s.cmd_mode { cmds.focus(editor_id(s, pid)) }
+    if !is_ed && s.vim_insert && s.focus == .Editor && !s.cmd_mode && !s.pick_open { cmds.focus(editor_id(s, pid)) }
 }
 
 fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
@@ -815,6 +825,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             let ms = (std.perf.now_ns() - rt0) / 1000000
             s.status = "reloaded ${s.vault.notes.len()} notes + config in ${ms}ms"
         }
+        Msg.Pick { act } => { apply_pick(mut s, move act, mut cmds) }
         Msg.AutoSave => { autosave(mut s) }
         Msg.Quit => {
             quit_app(mut s, mut cmds)
