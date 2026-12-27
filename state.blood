@@ -82,8 +82,11 @@ pub enum Msg {
     GraphReset
     GraphHover { note: Option<u64> }
     /// Mouse pressed, moved while down, and released (over a dot, if it did not drag).
-    GraphPress { x: f32, y: f32 }
-    GraphPan { x: f32, y: f32 }
+    /// `at` is the same point among the dots.
+    GraphPress { x: f32, y: f32, note: Option<u64>, at: (f32, f32) }
+    GraphDrag { x: f32, y: f32, at: (f32, f32) }
+    /// One frame of the springs.
+    GraphTick
     GraphRelease { note: Option<u64> }
     ShowGraph
     CloseGraph
@@ -379,6 +382,8 @@ pub fn refresh_graph(mut s: App, orphans: bool) {
     let at = (s.graph.zoom, s.graph.pan_x, s.graph.pan_y)
     s.graph = compute_graph(s.vault.notes.view_of(), orphans, palette(s.theme))
     s.graph_hover = .None
+    // A rebuilt graph ends a drag: its dots are other ones.
+    s.graph_press = .None
     s.graph.zoom = at.0
     s.graph.pan_x = at.1
     s.graph.pan_y = at.2
