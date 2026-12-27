@@ -543,6 +543,16 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
                 let _ = s.expanded.insert(move folder)
             }
         }
+        Msg.RevealFolder { folder } => {
+            leave_insert(mut s, mut cmds)
+            reveal_folder(mut s, folder)
+        }
+        Msg.GoUp => {
+            leave_insert(mut s, mut cmds)
+            s.vim_count = 0
+            s.vim_pending = ""
+            go_up(mut s)
+        }
         Msg.ToggleHelp => {
             s.show_help = !s.show_help
         }

@@ -133,7 +133,8 @@ pub fn draw_doc(
     let st_cell_hdr = v.style(ui.Style { bg: .Some(p.mantle), border: .Some(p.surface0), border_w: 1.0 })
     let st_cell_sel = v.style(ui.Style { bg: .Some(p.surface2.with_alpha(0.65)), border: .Some(p.surface0), border_w: 1.0 })
     let st_sel = v.style(ui.Style { bg: .Some(p.surface2.with_alpha(0.65)) })
-    let st_hit = v.style(ui.Style { bg: .Some(p.yellow.with_alpha(0.35)), radius: 2.0 })
+    // The outline marks the match; a stronger fill would wash out the text on it.
+    let st_hit = v.style(ui.Style { bg: .Some(p.yellow.with_alpha(0.07)), border: .Some(p.yellow.with_alpha(0.7)), border_w: 1.0, radius: 3.0 })
     let st_caret = v.style(ui.Style { bg: .Some(if s.vim_insert { p.peach } else { p.lavender }), radius: 1.0 })
     let st_block = v.style(ui.Style { bg: .Some(p.lavender.with_alpha(0.45)), radius: 2.0 })
     let st_cur_ln = v.style(ui.Style { bg: .Some(p.surface0.with_alpha(0.45)), radius: 4.0 })

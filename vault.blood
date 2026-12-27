@@ -468,6 +468,15 @@ priv fn immediate_child_dir(dir: str, parent: str) -> Option<str> {
     }
 }
 
+/// The folders a note is in, outermost first: "a/b/n.md" is in "a" and "a/b".
+pub fn folders_above(rel: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..rel.len() {
+        if rel.byte(i) == '/' { out.push("${rel[0..i]}") }
+    }
+    out
+}
+
 priv fn note_in_subtree(rel: str, folder: str) -> bool {
     if folder.is_empty() { return true }
     let prefix = "$folder/"

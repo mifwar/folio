@@ -125,6 +125,7 @@ priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cm
         v.key(.Char { ch: 'm' }, none, Msg.CycleViewMode)
         v.key(.Char { ch: keys.toggle_theme }, none, Msg.ToggleTheme)
         v.key(.Char { ch: keys.reload }, none, Msg.Reload)
+        v.key(.Char { ch: '-' }, none, Msg.GoUp)
         v.key(.Char { ch: '[' }, none, Msg.ToggleSidebar)
         v.key(.Char { ch: ']' }, none, Msg.ToggleInspector)
     }
@@ -514,6 +515,7 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                         v.row("hk4", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk4k", "z / [ / ]", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk4v", "Zen zoom / Toggle Sidebar & Inspector", st_hk_v) }
                         v.text("hk_s2", "VIM EDITING & VIEW", st_section)
                         v.row("hk5", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5k", "j / k / g / G", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5v", "Move line cursor in Editor (or tree in Sidebar)", st_hk_v) }
+                        v.row("hk5u", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5uk", "-", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5uv", "Go up to this note's folder, then the one above it", st_hk_v) }
                         v.row("hk5b", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5bk", "i / a / Enter / ${s.keys.escape_seq} / Esc", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5bv", "Enter INSERT mode on cursor line / Exit to NORMAL", st_hk_v) }
                         v.row("hk5c", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5ck", "dd / yy / cc / p / u / Space", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5cv", "Delete / Yank / Change line · Paste · Undo · Toggle checkbox", st_hk_v) }
                         v.row("hk5d", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5dk", ":w / :q / :wq / :<line>", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5dv", "Ex commands (:new, :sp, :vsp, :theme, :keys, :update, :12)", st_hk_v) }

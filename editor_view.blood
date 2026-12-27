@@ -144,6 +144,9 @@ priv fn draw_editor_pane(
     })
     let st_title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(24.0, 1), fade_enter: true })
     let st_meta = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.5, 0) })
+    let st_crumb = v.style(ui.Style {
+        bg: .Some(p.base), color: .Some(p.overlay), hover_color: .Some(p.text), pad: ui.Insets.xy(0.0, 2.0), font: ui.Font.sized(11.5, 0), animate: true,
+    })
     let st_hr = v.style(ui.Style { bg: .Some(p.surface0) })
     let ni = pane_note_idx(pane)
     let st_pane_act = v.style(ui.Style { bg: .Some(p.base), hover_bg: .Some(p.surface0), radius: 5.0, pad: ui.Insets.xy(5.0, 4.0), animate: true })
@@ -169,15 +172,26 @@ priv fn draw_editor_pane(
             // A note that opens with its own heading already shows its name.
             let top_line = split_lines_exact(note.body)[body_start(note.body)]
             let titled = line_prefix(top_line).kind == .H1
+            // In line with the text below, which is a centred column in Preview.
+            let inset = if pane.view_mode == .Preview && dw > 756.0 { (dw - 756.0) * 0.5 } else { 0.0 }
+            let above = folders_above(note.rel_path)
+            let crumbs = above.len() > 0 && !s.zoomed
+            if crumbs {
+                v.row("crumbs_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 6.0, align: .Center }) { mut v =>
+                    if inset > 6.0 { v.spacer("x", .Fixed { pt: inset - 6.0 }, .Fixed { pt: 1.0 }) }
+                    for i in 0..above.len() {
+                        if i > 0 { v.text("sep_$i", "›", st_meta) }
+                        v.button_styled("in_$i", truncate_crumb(plain_folder(base_of_path(above[i])), 24), st_crumb, Msg.RevealFolder { folder: above[i].clone() })
+                    }
+                }
+            }
             if !titled {
-                let doc_w = dw - 16.0
                 v.row("hdr_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 0.0, align: .Center }) { mut v =>
-                    // In line with the text below, which is a centred column in Preview.
-                    if pane.view_mode == .Preview && doc_w > 740.0 { v.spacer("hdr_x", .Fixed { pt: (doc_w - 740.0) * 0.5 }, .Fixed { pt: 1.0 }) }
+                    v.spacer("hdr_x", .Fixed { pt: inset }, .Fixed { pt: 1.0 })
                     v.text("title_${pane_id}_$ni", note.title, st_title)
                 }
             }
-            let left = room - (if titled { 0.0 } else { 44.0 })
+            let left = room - (if titled { 0.0 } else { 44.0 }) - (if crumbs { 28.0 } else { 0.0 })
             let dh = if left > 112.0 { left } else { 112.0 }
             let split = pane.view_mode == .Split
             let ew = if split { (dw - 17.0) * 0.5 } else { dw }

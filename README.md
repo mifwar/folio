@@ -36,6 +36,7 @@ Click anywhere in a note and type. Only the line you are on shows its Markdown; 
 | Search all notes | `⇧⌘F` or `/` |
 | Link to a note | type `[[` and part of its name |
 | Open a link at the right, keeping this note in view | `⌘`-click it, or turn on **Open links at the right** in the `⋯` menu |
+| See what else is in a note's folder | click the folder in the path above the note, or `-` in NORMAL mode (again for the folder above it) |
 | Only the note, nothing else (zen) | `⌃Z` |
 | New quick note | `⌘N` |
 | Today's daily note | `⌃⇧T` |

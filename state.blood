@@ -38,6 +38,10 @@ pub enum Msg {
     ClosePane { pane: u64 }
     ResizeSplit { node_idx: u64, moved: f32, start: bool }
     ToggleFolder { folder: str }
+    /// Shows a folder open in the file list, whatever was filtered or hidden.
+    RevealFolder { folder: str }
+    /// `-`: the folder this note is in, then the one above that.
+    GoUp
     StepCurrentPane { delta: i64 }
     JumpEdge { bottom: bool }
     ActivateCurrent
@@ -453,6 +457,40 @@ priv fn sync_tree_scroll(mut s: App, total_rows: u64) {
     if s.sidebar_scroll > max_scroll { s.sidebar_scroll = max_scroll }
 }
 
+pub fn reveal_folder(mut s: App, folder: str) {
+    s.zoomed = false
+    s.show_sidebar = true
+    s.show_bookmarks = false
+    s.query = ""
+    s.folder = ""
+    for f in folders_above("$folder/") { let _ = s.expanded.insert(f.clone()) }
+    let rows = build_tree_rows(s.vault.notes.view_of(), "", "", s.expanded)
+    for i in 0..rows.len() {
+        if rows[i].is_folder && rows[i].folder == folder { s.sidebar_row = i }
+    }
+    // At the top of the list, so what is inside shows below it.
+    s.sidebar_scroll = s.sidebar_row
+    sync_tree_scroll(mut s, rows.len())
+    s.focus = .Sidebar
+}
+
+/// From a folder in the file list, the folder around it; from anywhere else, the open note's folder.
+pub fn go_up(mut s: App) {
+    let ni = active_note_idx(s)
+    let from = if ni < s.vault.notes.len() { s.vault.notes[ni].rel_path.clone() } else { "" }
+    if s.focus == .Sidebar && !s.show_bookmarks {
+        let rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
+        if s.sidebar_row < rows.len() && rows[s.sidebar_row].is_folder { from = rows[s.sidebar_row].folder.clone() }
+    }
+    let above = folders_above(from)
+    if above.len() == 0 {
+        s.status = "no folder above"
+        return
+    }
+    s.status = ""
+    reveal_folder(mut s, above[above.len() - 1])
+}
+
 priv fn para_folders() -> Vec<str> {
     ["", "00 Quick Notes", "01 Project", "02 Areas", "03 Resources", "04 Archive"]
 }
@@ -482,4 +520,31 @@ priv fn truncate_crumb(s: str, max_len: u64) -> str {
     let start = utf8_floor(s, s.len() - max_len)
     let tail: str = "${s[start..s.len()]}"
     "…$tail"
+}
+
+test "a folder in the path opens in the file list, past any filter" {
+    assert(folders_above("Home.md").len() == 0 && folders_above("a/b/n.md") == ["a", "a/b"])
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/v/01 Project/Garden")?
+        std.sys.write_text("/v/Home.md", "x")?
+        std.sys.write_text("/v/01 Project/Garden/Plan.md", "x")?
+        let s = fresh_app()
+        s.show_sidebar = false
+        s.zoomed = true
+        s.folder = "04 Archive"
+        s.query = "zzz"
+        reveal_folder(mut s, "01 Project/Garden")
+        let rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
+        assert(s.show_sidebar && !s.zoomed && rows[s.sidebar_row].folder == "01 Project/Garden" && rows[s.sidebar_row + 1].label == "Plan")
+
+        // `-` from the note, then twice more from the list: it stops at the outermost folder.
+        let plan: u64 = if s.vault.notes[0].title == "Plan" { 0 } else { 1 }
+        open_note_in_pane(mut s.panes[0], plan, true)
+        s.focus = .Editor
+        for want in ["01 Project/Garden", "01 Project", "01 Project"] {
+            go_up(mut s)
+            let now = build_tree_rows(s.vault.notes.view_of(), "", "", s.expanded)
+            assert(s.focus == .Sidebar && now[s.sidebar_row].folder == want)
+        }
+    }
 }
