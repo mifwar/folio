@@ -39,6 +39,10 @@ pub enum EdAct {
     Insert { text: str }
     Op { op: EdOp, ext: bool }
     Toggle { line: u64 }
+    /// The `[[` list under the caret.
+    LinkStep { delta: i64 }
+    LinkPick { at: Option<u64> }
+    LinkClose
     Scroll
 }
 
@@ -335,6 +339,9 @@ pub fn apply_ed(mut s: App, pane: u64, top: f32, move act: EdAct, mut cmds: ui.C
     }
     if s.active_pane != pane { activate_pane(mut s, pane) }
     s.focus = .Editor
+    // Only typing, erasing and the list's own keys keep the `[[` list open.
+    let linking = s.link_on
+    s.link_on = false
     let ni = active_note_idx(s)
     if ni >= s.vault.notes.len() { return }
     match move act {
@@ -390,6 +397,8 @@ pub fn apply_ed(mut s: App, pane: u64, top: f32, move act: EdAct, mut cmds: ui.C
             let fresh = !s.undo_open
             let r = sel_range(s, body) ?? (at, at)
             write_range(mut s, ni, r.0, r.1, text)
+            s.link_on = linking || text.contains("[")
+            s.link_sel = 0
             // `jk` typed in one run leaves INSERT, as in the user's vimrc.
             let seq = s.keys.escape_seq.clone()
             if s.vim_mode && !fresh && seq.len() == 2 && s.editor_col >= 2 {
@@ -403,7 +412,24 @@ pub fn apply_ed(mut s: App, pane: u64, top: f32, move act: EdAct, mut cmds: ui.C
                 }
             }
         }
-        .Op { op, ext } => { run_op(mut s, op, ext) }
+        .Op { op, ext } => {
+            run_op(mut s, op, ext)
+            if op == .Back || op == .BackWord {
+                s.link_on = linking
+                s.link_sel = 0
+            }
+        }
+        .LinkStep { delta } => {
+            s.link_on = linking
+            let n = link_matches(s).len()
+            if n > 0 { s.link_sel = if delta > 0 { (s.link_sel + 1) % n } else { (s.link_sel + n - 1) % n } }
+        }
+        .LinkPick { at } => {
+            pick_link(mut s, at)
+            // A click took the keyboard from the note.
+            if at is .Some(_) { type_here(mut s, mut cmds) }
+        }
+        .LinkClose => {}
         .Toggle { line } => {
             let body = s.vault.notes[ni].body.clone()
             let lines = split_lines_exact(body)

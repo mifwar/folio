@@ -118,6 +118,9 @@ pub struct App {
     pub grab_link: str
     /// The last press began in NORMAL mode, so selecting keeps NORMAL and d/y/c act on it.
     pub press_normal: bool
+    /// The `[[` list may show, and its selected row.
+    pub link_on: bool
+    pub link_sel: u64
     /// Column x kept across Up/Down, or -1.
     pub goal_x: f32
     /// True while consecutive typing still belongs to the last undo step.

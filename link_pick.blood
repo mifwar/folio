@@ -1,0 +1,125 @@
+namespace folio
+
+// `[[` autocomplete: while a link is being typed, the switcher's matches hang under the caret.
+
+priv const LINK_ROWS: u64 = 8
+priv const LINK_W: f32 = 400.0
+priv const LINK_ROW_H: f32 = 28.0
+
+/// Where the unfinished `[[` link around `col` starts (after the brackets). `.None` once it is
+/// closed or has moved on to an alias or heading.
+pub fn link_start(ln: str, col: u64) -> Option<u64> {
+    let i = col
+    while i >= 2 {
+        let b = ln.byte(i - 1)
+        if b == '[' && ln.byte(i - 2) == '[' { return .Some(i) }
+        if b == '[' || b == ']' || b == '|' || b == '#' || b == '^' { return .None }
+        i -= 1
+    }
+    .None
+}
+
+/// Text between the brackets for `idx`: its title, or its path when another note shares it.
+pub fn link_text(notes: [Note], idx: u64) -> str {
+    let same: u64 = 0
+    for i in 0..notes.len() { if eq_icase(notes[i].title, notes[idx].title) { same += 1 } }
+    let rel = notes[idx].rel_path
+    if same < 2 || dir_of_rel(rel).is_empty() { return notes[idx].title.clone() }
+    "${rel[0..rel.len() - 3]}|${notes[idx].title}"
+}
+
+/// Matches for the link being typed, empty when the list should not show.
+pub fn link_matches(s: App) -> Vec<u64> {
+    if !s.link_on || !s.vim_insert || s.focus != .Editor { return [] }
+    let ln = active_line_text(s)
+    let col = utf8_floor(ln, s.editor_col)
+    let .Some(a) = link_start(ln, col) else { return [] }
+    switch_matches(s.vault.notes.view_of(), s.recent, "${ln[a..col]}")
+}
+
+/// Replaces the typed part with a finished link and leaves the caret after it.
+pub fn pick_link(mut s: App, at: Option<u64>) {
+    s.link_on = true
+    let found = link_matches(s)
+    s.link_on = false
+    let k = at ?? s.link_sel
+    let ni = active_note_idx(s)
+    if k >= found.len() { return }
+    let ln = active_line_text(s)
+    let col = utf8_floor(ln, s.editor_col)
+    let .Some(a) = link_start(ln, col) else { return }
+    let end = if ln[col..ln.len()].starts_with("]]") { col + 2 } else { col }
+    let base = byte_at(s.vault.notes[ni].body, s.editor_line, 0)
+    s.undo_open = false
+    write_range(mut s, ni, base + a, base + end, "${link_text(s.vault.notes.view_of(), found[k])}]]")
+    s.undo_open = false
+}
+
+/// What a key does while the list is open, `.None` to leave it to the editor.
+pub fn link_key(key: ui.KeyIn, mods: ui.Mods) -> Option<EdAct> {
+    if mods.cmd || mods.opt { return .None }
+    match key {
+        .Down => .Some(.LinkStep { delta: 1 })
+        .Up => .Some(.LinkStep { delta: -1 })
+        .Enter | .Tab => if mods.shift { .None } else { .Some(.LinkPick { at: .None }) }
+        .Escape => .Some(.LinkClose)
+        .Char { ch } => {
+            if !mods.ctrl { return .None }
+            if ch == 'n' || ch == 'j' { return .Some(.LinkStep { delta: 1 }) }
+            if ch == 'p' || ch == 'k' { return .Some(.LinkStep { delta: -1 }) }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// `x`, `y`: top left of the caret's row inside the pane of `w` by `vh`.
+pub fn draw_link_list(mut v: ui.View<Msg>, s: App, found: Vec<u64>, pid: u64, top: f32, x: f32, y: f32, row_h: f32, w: f32, vh: f32, p: Palette) {
+    let st_card = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(p.mantle), border: .Some(p.surface1), border_w: 1.0,
+        radius: 8.0, pad: ui.Insets.all(4.0),
+    })
+    let st_row = v.style(ui.Style { hover_bg: .Some(p.surface0.with_alpha(0.6)), radius: 5.0, pad: ui.Insets.xy(8.0, 0.0) })
+    let st_on = v.style(ui.Style { bg: .Some(p.surface0), radius: 5.0, pad: ui.Insets.xy(8.0, 0.0) })
+    let st_title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(13.0, 0) })
+    let st_dim = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.0, 0) })
+    let rows = if found.len() < LINK_ROWS { found.len() } else { LINK_ROWS }
+    let h = rows.to_f32() * LINK_ROW_H + 8.0
+    let below = y + row_h + 4.0
+    let ly = if below + h > vh && y - h - 4.0 > 0.0 { y - h - 4.0 } else { below }
+    let lx = if x + LINK_W + 12.0 > w { w - LINK_W - 12.0 } else { x }
+    let first = if s.link_sel >= rows { s.link_sel + 1 - rows } else { 0 }
+    v.col("lk_col", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+        v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: ly })
+        v.row("lk_row", ui.Box { w: .Fill, h: .Fixed { pt: h }, gap: 0.0 }) { mut v =>
+            v.spacer("x", .Fixed { pt: if lx > 0.0 { lx } else { 0.0 } }, .Fixed { pt: 1.0 })
+            v.col("lk_card", ui.Box { w: .Fixed { pt: LINK_W }, h: .Fixed { pt: h }, gap: 0.0, style: st_card }) { mut v =>
+                for i in first..first + rows {
+                    let n = s.vault.notes[found[i]]
+                    v.row("k$i", ui.Box { w: .Fill, h: .Fixed { pt: LINK_ROW_H }, gap: 12.0, justify: .SpaceBetween, align: .Center, style: if i == s.link_sel { st_on } else { st_row } }) { mut v =>
+                        v.on_click(Msg.Ed { pane: pid, top: top, act: .LinkPick { at: .Some(i) } })
+                        v.text("t", n.title, st_title)
+                        v.text("d", dir_of_rel(n.rel_path), st_dim)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "an open link is found until it is closed, aliased or anchored" {
+    assert(link_start("see [[pro", 9) == .Some(6))
+    assert(link_start("[[", 2) == .Some(2))
+    assert(link_start("[[é b]]", 6) == .Some(2))
+    for bad in ["", "[", "[x", "a [[b]] c", "[[b|c", "[[b#c", "[a](b"] {
+        assert(link_start(bad, bad.len()) is .None)
+    }
+}
+
+test "links use the path only when a title is ambiguous" {
+    let ns: Vec<Note> = [test_note("a/Plan.md", "", .None), test_note("b/Plan.md", "", .None), test_note("b/Solo.md", "", .None)]
+    for i in 0..ns.len() { ns[i].title = title_from_rel(ns[i].rel_path) }
+    assert(link_text(ns.view_of(), 2) == "Solo")
+    assert(link_text(ns.view_of(), 1) == "b/Plan|Plan")
+    assert(find_note_by_title(ns.view_of(), "b/Plan") == .Some(1))
+}

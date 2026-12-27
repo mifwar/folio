@@ -279,6 +279,14 @@ pub fn draw_doc(
         let c_row = row_of(c_lay, cur_col)
         let cy = c_lay.y + c_lay.pad + c_row.to_f32() * c_lay.row_h - top
         let cx = if typing { left + exact_x(mut v, lines[cur_line], c_lay, c_row, cur_col) } else { 0.0 }
+        // No list inside code, where `[[` is not a link.
+        let found: Vec<u64> = if typing && ctx[cur_line].zone != .Code { link_matches(s) } else { [] }
+        let picking = found.len() > 0
+        if picking {
+            let q_at = link_start(lines[cur_line], cur_col) ?? cur_col
+            let lx = if row_of(c_lay, q_at) == c_row { left + exact_x(mut v, lines[cur_line], c_lay, c_row, q_at) } else { cx }
+            draw_link_list(mut v, s, found, pid, top, lx, cy, c_lay.row_h, w, vh, p)
+        }
         v.col("cap_col", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
             v.spacer("y", .Fixed { pt: 1.0 }, .Fixed { pt: clamp_top(cy, vh - 24.0) + 0.5 })
             v.row("cap_row", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 0.0 }) { mut v =>
@@ -294,6 +302,7 @@ pub fn draw_doc(
                         }
                         .Key { key, repeat: _ } => {
                             if !typing { return .Pass }
+                            if picking && link_key(key, e.mods) is .Some(act) { return .Send(Msg.Ed { pane: pid, top: top, act: act }) }
                             if key == .Space && !e.mods.cmd && !e.mods.ctrl {
                                 return .Send(Msg.Ed { pane: pid, top: top, act: .Insert { text: " " } })
                             }
@@ -383,6 +392,10 @@ pub fn draw_doc(
             let k = ui.KeyIn.Char { ch: ch }
             let cmd = ui.Mods { cmd: true }
             if key_op(k, cmd) is .Some(op) { v.key(k, cmd, Msg.Ed { pane: pid, top: top, act: .Op { op: op, ext: false } }) }
+        }
+        let k = line_prefix(lines[cur_line]).kind
+        if (k == .TaskOpen || k == .TaskDone) && ctx[cur_line].zone == .Text {
+            v.key(.Space, none, Msg.Ed { pane: pid, top: top, act: .Toggle { line: cur_line } })
         }
         if s.sel is .Some(_) { v.key(.Backspace, none, Msg.Ed { pane: pid, top: top, act: .Op { op: .Back, ext: false } }) }
         for down in [true, false] {

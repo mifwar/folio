@@ -57,6 +57,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             grab: .None,
             grab_link: "",
             press_normal: false,
+            link_on: false,
+            link_sel: 0,
             goal_x: -1.0,
             undo_open: false,
             vim_insert: false,
@@ -148,6 +150,7 @@ priv fn settle(mut s: App, was: (u64, u64, u64, u64), was_path: str, is_ed: bool
         s.recent = move keep
     }
     if !is_ed {
+        s.link_on = false
         s.goal_x = -1.0
         s.sel = .None
     }
