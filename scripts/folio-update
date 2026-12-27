@@ -1,0 +1,189 @@
+#!/bin/bash
+# Install or update ~/Applications/Folio.app from GitHub Releases. See README, "Releases and updates".
+set -euo pipefail
+
+usage="usage: folio-update [--rollback | --install-agent | --uninstall-agent]"
+REPO=mifwar/folio
+BUNDLE_ID=com.mifwar.folio
+# launchd gives agents only /usr/bin:/bin:/usr/sbin:/sbin, which has no gh.
+PATH="/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
+
+APP="$HOME/Applications/Folio.app"
+BIN="$APP/Contents/MacOS/folio"
+CLI="$HOME/.local/bin/folio"
+STATE="$HOME/Library/Application Support/folio-update"
+STAGED="$STATE/staged"      # download being checked
+OUTGOING="$STATE/outgoing"  # the old app, only while a swap is under way
+PREVIOUS="$STATE/previous"  # the old app, for --rollback
+HELD="$STATE/held-version"  # version rolled back from; only a newer one may install
+
+AGENT=com.mifwar.folio-update
+PLIST="$HOME/Library/LaunchAgents/$AGENT.plist"
+LAUNCHCTL="${FOLIO_LAUNCHCTL:-launchctl}" # tests replace this
+
+say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
+die() { say "error: $*" >&2; exit 1; }
+
+is_version() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
+plist_get() { plutil -extract "$2" raw -o - "$1/Contents/Info.plist" 2>/dev/null; }
+
+# Print the version of the Folio bundle at $1, or fail if it isn't one.
+version_of() {
+  local v
+  [ "$(plist_get "$1" CFBundleIdentifier)" = "$BUNDLE_ID" ] || return 1
+  v=$(plist_get "$1" CFBundleShortVersionString) && is_version "$v" && echo "$v"
+}
+
+# By path as well as by file: a binary replaced while Folio is open is a new
+# file, and a symlink or odd launch path has a different name.
+is_running() {
+  # No grep -q: it quits early, and pipefail would then turn a match into a failure.
+  # shellcheck disable=SC2009
+  ps -axww -o comm= | grep -Fx -e "$BIN" -e "$CLI" >/dev/null && return 0
+  [ -n "$(lsof -w -t -a -d txt -- "$BIN" "$CLI" 2>/dev/null)" ]
+}
+
+# Point the CLI at the app's own binary, so the two can never differ.
+link_cli() {
+  [ "$(readlink "$CLI" || true)" = "$BIN" ] && return 0
+  mkdir -p "$(dirname "$CLI")"
+  if [ -e "$CLI" ] && [ ! -L "$CLI" ]; then cp -p "$CLI" "$STATE/original-cli"; fi
+  ln -sfn "$BIN" "$CLI.new"
+  mv -fh "$CLI.new" "$CLI"
+}
+
+# Finish or undo a swap that stopped halfway. Runs at the start and end of every run.
+settle() {
+  [ -e "$OUTGOING" ] || return 0
+  if [ -e "$APP" ]; then
+    rm -rf "$PREVIOUS"
+    mv "$OUTGOING" "$PREVIOUS"
+    link_cli
+  else
+    mv "$OUTGOING" "$APP"
+    say "the swap did not finish; put the old Folio back"
+  fi
+}
+
+# Replace the app with the bundle at $1. Both moves are renames on one volume.
+swap_in() {
+  mkdir -p "$(dirname "$APP")"
+  [ "$(stat -f %d "$STATE")" = "$(stat -f %d "$(dirname "$APP")")" ] ||
+    die "$STATE and $APP are on different volumes"
+  if is_running; then say "Folio is running; not touching it"; exit 0; fi
+  if [ -e "$APP" ]; then mv "$APP" "$OUTGOING"; fi
+  mv "$1" "$APP"
+  settle
+  link_cli
+}
+
+update() {
+  local installed="" tag latest held="" zip sum
+  if [ -e "$APP" ]; then
+    installed=$(version_of "$APP") || die "$APP is not a Folio bundle I recognise; leaving it alone"
+  fi
+  command -v gh >/dev/null || die "gh not found in $PATH"
+  tag=$(gh release view -R "$REPO" --json tagName --jq .tagName) || die "could not read the latest release (is gh logged in?)"
+  latest=${tag#v}
+  is_version "$latest" || die "unexpected release tag: $tag"
+
+  if [ -n "$installed" ]; then
+    newer "$latest" "$installed" || { say "Folio $installed is current"; return; }
+    if [ -f "$HELD" ]; then held=$(cat "$HELD"); fi
+    if [ -n "$held" ] && ! newer "$latest" "$held"; then
+      say "staying on $installed: $held was rolled back; waiting for a newer release"
+      return
+    fi
+  fi
+  if is_running; then say "Folio $latest is available, but Folio is running; will try again later"; return; fi
+
+  mkdir "$STAGED"
+  zip="$STAGED/Folio-$latest.zip"
+  gh release download "$tag" -R "$REPO" -D "$STAGED" -p "Folio-$latest.zip" -p "Folio-$latest.zip.sha256" ||
+    die "download failed"
+  [ -f "$zip" ] && [ -f "$zip.sha256" ] || die "download is incomplete"
+  sum=$(cut -d' ' -f1 "$zip.sha256")
+  [ "$sum" = "$(shasum -a 256 "$zip" | cut -d' ' -f1)" ] || die "checksum does not match"
+  ditto -x -k "$zip" "$STAGED/new" || die "could not unpack the zip"
+  codesign --verify --deep --strict "$STAGED/new/Folio.app" || die "signature is not valid"
+  [ "$(version_of "$STAGED/new/Folio.app")" = "$latest" ] || die "wrong bundle id or version in the zip"
+  [ -x "$STAGED/new/Folio.app/Contents/MacOS/folio" ] || die "no executable in the zip"
+
+  swap_in "$STAGED/new/Folio.app"
+  say "Folio ${installed:-(none)} -> $latest"
+}
+
+rollback() {
+  local from to
+  [ -e "$PREVIOUS" ] || die "no previous version to go back to"
+  codesign --verify --deep --strict "$PREVIOUS" || die "the previous version's signature is not valid"
+  to=$(version_of "$PREVIOUS") || die "the previous version is not a Folio bundle"
+  if is_running; then die "Folio is running; close it first"; fi
+  if [ -e "$APP" ]; then
+    from=$(version_of "$APP") || die "$APP is not a Folio bundle I recognise; leaving it alone"
+    echo "$from" >"$HELD"
+  fi
+  swap_in "$PREVIOUS"
+  say "rolled back Folio ${from:-(none)} -> $to"
+}
+
+install_agent() {
+  local self
+  self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+  mkdir -p "$(dirname "$PLIST")" "$HOME/Library/Logs"
+  cat >"$PLIST" <<END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$AGENT</string>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$self</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>14400</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/folio-update.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/folio-update.log</string>
+</dict>
+</plist>
+END
+  plutil -lint -s "$PLIST"
+  "$LAUNCHCTL" bootout "gui/$UID/$AGENT" 2>/dev/null || true
+  "$LAUNCHCTL" bootstrap "gui/$UID" "$PLIST"
+  say "agent installed; it runs at login and every 4 hours"
+}
+
+uninstall_agent() {
+  "$LAUNCHCTL" bootout "gui/$UID/$AGENT" 2>/dev/null || true
+  rm -f "$PLIST"
+  say "agent removed"
+}
+
+main() {
+  case "${1:-}" in
+    "" | --rollback) ;;
+    --install-agent) install_agent; return ;;
+    --uninstall-agent) uninstall_agent; return ;;
+    -h | --help) echo "$usage"; return ;;
+    *) echo "$usage" >&2; exit 2 ;;
+  esac
+
+  mkdir -p "$STATE"
+  # The kernel drops this lock when lockf exits, so a crash can't leave it stuck.
+  if [ "${FOLIO_UPDATE_LOCKED:-}" != 1 ]; then
+    local rc=0
+    FOLIO_UPDATE_LOCKED=1 lockf -k -s -t 0 "$STATE/lock" /bin/bash "$0" "$@" || rc=$?
+    [ "$rc" != 75 ] || say "another folio-update is running"
+    exit "$rc"
+  fi
+
+  trap 'settle; rm -rf "$STAGED"' EXIT
+  trap 'exit 1' INT TERM HUP
+  settle
+  rm -rf "$STAGED"
+  if [ "${1:-}" = --rollback ]; then rollback; else update; fi
+}
+
+# On one line so that replacing this file mid-run is harmless.
+main "$@"; exit

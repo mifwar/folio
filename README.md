@@ -46,3 +46,35 @@ Cycle with `t` / `⇧⌘D` or switch directly via `:cs <name>` / `:colorscheme <
 - `nord` (Nord)
 - `rosepine` (Rosé Pine)
 - `latte` (Catppuccin Latte)
+
+## Releases and updates
+
+Folio is built on one Mac and published as a GitHub Release. Every Mac, including that one, installs it from there with `folio-update`. Neither script needs anything beyond macOS and a logged-in [`gh`](https://cli.github.com/); only the release Mac needs Blood.
+
+### Publish a release
+
+1. Raise `version` in `package.blood` as part of a normal change, merge it and pull `main`. Nothing is edited or committed during a release, so the tag always points at the exact `main` commit that was built.
+2. Run `scripts/release.sh`.
+
+It refuses to run unless `main` is clean and matches `origin/main` and the version is new. It then runs `blood check` and `blood test`, builds and signs the whole app from this repo (`packaging/` and `assets/`), writes the version into its `Info.plist`, and publishes `v<version>` with the zip, its SHA-256 and `folio-update`. `scripts/release.sh --dry-run` builds and checks `dist/Folio-<version>.zip` from any branch without publishing.
+
+### Set up a Mac
+
+No checkout or compiler is needed. Install `gh` (`brew install gh`), run `gh auth login` with an account that can read this repo, close Folio, then:
+
+```sh
+mkdir -p ~/.local/bin
+gh release download -R mifwar/folio -p folio-update -D ~/.local/bin --clobber
+chmod +x ~/.local/bin/folio-update
+~/.local/bin/folio-update                  # install or update now
+~/.local/bin/folio-update --install-agent  # then at login and every 4 hours
+```
+
+`folio-update` does not update itself; repeat the first three commands to get a newer one.
+
+- `folio-update --rollback` goes back to the previous version (close Folio first). The version you left is not reinstalled automatically, only a newer one. Run it again to return.
+- `folio-update --uninstall-agent` stops automatic updates. The log is `~/Library/Logs/folio-update.log`.
+
+An update waits while Folio is open and never quits it, so if Folio is always open, close it and run `folio-update`. An interrupted swap is repaired on the next run. `~/.local/bin/folio` becomes a link to the app's binary; the file it replaces is kept in `~/Library/Application Support/folio-update`, next to the previous version. Your vault and `~/.config/folio` are not touched.
+
+**What the checks prove.** The SHA-256, the signature, the bundle id and the version are all checked before the installed app is touched. The app is ad-hoc signed, so this shows the download is complete and unaltered since it was built, not who built it. Anyone who can publish releases in this repo can ship an app that passes; trust rests on GitHub access.
