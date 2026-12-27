@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build Folio.app from this repo and publish it as a GitHub Release.
-# The version is the one in package.blood. See README, "Releases and updates".
+# The version is the one in package.blood. See README, "Publish a release".
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

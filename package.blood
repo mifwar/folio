@@ -1,6 +1,10 @@
 Package {
     name: "folio"
-    version: "0.5.0"
+    version: "0.6.0"
     entry: "folio.main"
     deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["folio_updates_init", "folio_check_updates", "folio_update_after_quit"]
+        macos: Link { c_sources: ["native/updates.m"], c_flags: ["-fobjc-arc"], frameworks: ["Cocoa"] }
+    }
 }

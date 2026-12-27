@@ -161,7 +161,7 @@ priv fn open_picked(mut s: App, idx: u64, tab: bool, mut cmds: ui.Cmds<Msg>) {
     if tab && pid < s.panes.len() { open_note_in_pane(mut s.panes[pid], idx, true) }
     push_history(mut s, idx)
     s.focus = .Editor
-    s.show_graph = false
+    hide_graph(mut s)
     s.show_help = false
     clamp_caret(mut s)
     s.status = "opened ${s.vault.notes[idx].rel_path}"

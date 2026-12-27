@@ -89,14 +89,14 @@ pub fn has_autosave_work(s: App) -> bool {
 }
 
 /// Quits, letting a waiting update install itself once folio is gone.
-pub fn leave(s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
-    if !s.update_ready.is_empty() { let _ = start_updater(s.home, "--after-quit") }
+pub fn leave(mut cmds: ui.Cmds<Msg>) needs { Updates } {
+    Updates.after_quit()
     cmds.quit()
 }
 
-pub fn quit_app(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
+pub fn quit_app(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, Updates } {
     if save_all(mut s) {
-        leave(s, mut cmds)
+        leave(mut cmds)
     } else { s.status = "not quitting: ${s.status}  ·  :q! discard" }
 }
 

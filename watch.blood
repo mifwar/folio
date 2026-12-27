@@ -62,7 +62,10 @@ pub fn check_outside(mut s: App) needs { std.sys.Fs, std.tasks.Tasks } {
     // An unreadable folder (sync offline) must not look like its notes were deleted.
     if added + gone == 0 || !whole || !steady || s.dirty_notes.len() > 0 { return }
     if !reload_vault(mut s) { return }
-    if s.show_graph { s.graph = compute_graph(s.vault.notes.view_of(), s.graph.show_orphans, palette(s.theme)) }
+    if s.show_graph {
+        let orphans = s.graph.show_orphans
+        refresh_graph(mut s, orphans)
+    }
     s.status = if gone == 0 { "$added new note(s) from outside folio" }
         else if added == 0 { "$gone note(s) removed outside folio" }
         else { "outside folio: $added note(s) added, $gone removed" }

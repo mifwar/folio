@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests release.sh and folio-update in a temporary HOME with a stub blood and gh.
+# Tests release.sh and folio-update in a temporary HOME with a stub blood, gh and curl.
 # Never touches the real install, GitHub or launchd. Needs cc.
 # shellcheck disable=SC2016,SC2034,SC2001 # checks passed to eval are quoted on purpose
 set -euo pipefail
@@ -38,23 +38,17 @@ says() { grep -Fq -- "$1" <<<"$out"; }
 # Run something, keeping its output in $out and exit code in $rc.
 run() { rc=0; out=$("$@" 2>&1) || rc=$?; }
 # folio-update exactly as launchd would start it.
-upd() { run env -i HOME="$HOME" FAKE="$FAKE" FOLIO_LAUNCHCTL="$T/launchctl" /bin/bash "$repo/scripts/folio-update" "$@"; }
+upd_from() { run env -i HOME="$HOME" FAKE="$FAKE" FOLIO_LAUNCHCTL="$T/launchctl" FOLIO_CURL="$T/curl" FOLIO_OPEN="$T/open" /bin/bash "$@"; }
+upd() { upd_from "$repo/scripts/folio-update" "$@"; }
 version() { plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null; }
 at() { [ "$(version "$APP")" = "$1" ] && codesign --verify --deep --strict "$APP"; }
 rc_is() { [ "$rc" = "$1" ]; }
 
-# --- stubs. gh lives in ~/.local/bin, so finding it also tests PATH under launchd.
+# --- stubs
 cat >"$HOME/.local/bin/gh" <<'END'
 #!/bin/bash
 set -e
 case "$1 $2" in
-  "release view") cat "$FAKE/latest" ;;
-  "release download")
-    tag=$3; shift 3; pats=()
-    while [ $# -gt 0 ]; do case "$1" in -D) dir=$2 ;; -p) pats+=("$2") ;; esac; shift 2; done
-    echo "$tag" >>"$FAKE/downloads"
-    [ ! -e "$FAKE/fail" ] || { echo partial >"$dir/${pats[0]}"; exit 1; }
-    for p in "${pats[@]}"; do cp "$FAKE/$tag/$p" "$dir/"; done ;;
   "release create")
     tag=$3; mkdir "$FAKE/$tag"; echo "$*" >"$FAKE/$tag/args"
     for a in "$@"; do [ ! -f "$a" ] || cp "$a" "$FAKE/$tag/"; done
@@ -67,8 +61,21 @@ cat >"$HOME/.blood/bin/blood" <<'END'
 [ "$1" != "${BLOOD_FAIL:-}" ] || exit 1
 [ "$1" != build ] || cp "$FAKE/../folio-bin" "$4"
 END
-printf '#!/bin/bash\necho "$*" >>"%s/launchctl.log"\n' "$T" >"$T/launchctl"
-chmod +x "$HOME/.local/bin/gh" "$HOME/.blood/bin/blood" "$T/launchctl"
+cat >"$T/curl" <<'END'
+#!/bin/bash
+[ ! -e "$FAKE/offline" ] || exit 6
+while [ $# -gt 1 ]; do [ "$1" != -o ] || to=$2; shift; done
+case "$1" in
+  https://github.com/mifwar/folio/releases/latest) printf 'https://github.com/mifwar/folio/releases/tag/%s' "$(cat "$FAKE/latest")" ;;
+  https://github.com/mifwar/folio/releases/download/*)
+    echo "$1" >>"$FAKE/downloads"
+    [ ! -e "$FAKE/fail" ] || { echo partial >"$to"; exit 22; }
+    cp "$FAKE/${1#*/releases/download/}" "$to" ;;
+  *) exit 3 ;;
+esac
+END
+for stub in launchctl open; do printf '#!/bin/bash\necho "$*" >>"%s/%s.log"\n' "$T" "$stub" >"$T/$stub"; done
+chmod +x "$HOME/.local/bin/gh" "$HOME/.blood/bin/blood" "$T/launchctl" "$T/curl" "$T/open"
 printf '#include <unistd.h>\nint main(void){sleep(60);return 0;}\n' >"$T/folio.c"
 cc -o "$T/folio-bin" "$T/folio.c"
 
@@ -179,6 +186,9 @@ restore; touch "$FAKE/fail"; upd
 ok "failed download" rejected "download failed"
 ok "failed download: tells Folio" grep -q "update failed: download failed" "$STATE/last-message"
 rm "$FAKE/fail"
+touch "$FAKE/offline"; upd
+ok "offline" rejected "could not reach GitHub"
+rm "$FAKE/offline"
 
 lockf -k "$STATE/lock" sleep 2 & sleep 0.5; upd
 ok "two runs at once: the second gives up" eval 'rc_is 75 && says "another folio-update" && at 0.2.0'
@@ -189,6 +199,7 @@ wait $!
 upd --after-quit
 ok "after quit: waits for Folio to go, then updates; another Folio.app elsewhere is fine" at 0.10.0
 ok "after quit: nothing left waiting" eval '[ ! -e "$STATE/available" ] && grep -q "0.2.0 -> 0.10.0" "$STATE/last-message"'
+ok "after quit: Folio stays closed" not test -e "$T/open.log"
 upd --rollback
 ok "rollback" at 0.2.0
 ok "rollback: the CLI follows" cmp "$CLI" "$BIN"
@@ -196,8 +207,19 @@ upd
 ok "automatic run does not undo a rollback" eval 'at 0.2.0 && says "waiting for a newer release"'
 latest 0.11.0; upd
 ok "a newer release installs after a rollback" at 0.11.0
+upd --rollback; rm "$STATE/held-version"; upd --restart
+ok "restart: updates, then opens Folio" eval 'at 0.11.0 && [ "$(cat "$T/open.log")" = "$APP" ]'
+upd --rollback; rm "$STATE/held-version"; touch "$FAKE/fail"; upd --restart; rm "$FAKE/fail"
+ok "restart: opens Folio even if the update failed" eval 'at 0.2.0 && [ "$(wc -l <"$T/open.log")" -eq 2 ]'
+latest 0.11.0; upd
 latest 0.1.0; upd
 ok "never downgrades" at 0.11.0
+
+# An app kept elsewhere updates itself with its own copy of the script.
+mkdir -p "$T/my apps"; ditto -x -k "$FAKE/v0.10.0/Folio-0.10.0.zip" "$T/my apps"
+latest 0.11.0; upd_from "$T/my apps/Folio.app/Contents/Resources/folio-update"
+ok "own copy: updates the app it is in" eval '[ "$(version "$T/my apps/Folio.app")" = 0.11.0 ]'
+upd; # points the CLI back
 
 latest 0.11.0
 mv "$APP" "$STATE/outgoing"; upd
