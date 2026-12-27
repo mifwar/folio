@@ -205,6 +205,13 @@ pub fn extract_tags(body: str) -> Vec<str> {
     out
 }
 
+/// Tags in the text, then those in the frontmatter.
+pub fn all_tags(yaml_tags: Vec<str>, clean_body: str) -> Vec<str> {
+    let tags = extract_tags(clean_body)
+    for t in yaml_tags { push_unique_str(mut tags, t) }
+    tags
+}
+
 priv fn cmp_str_asc(a: str, b: str) -> Ordering {
     let na = a.len()
     let nb = b.len()
@@ -220,15 +227,17 @@ priv fn cmp_str_asc(a: str, b: str) -> Ordering {
     .Equal
 }
 
+/// Every note's path. False when some folder could not be read, so the list may be short.
 priv fn collect_md_paths(
     dir: str,
     rel_prefix: str,
     mut rels: Vec<str>,
     mut abss: Vec<str>,
-) needs { std.sys.Fs } {
+) -> bool needs { std.sys.Fs } {
     let items = std.sys.Fs.list(dir) catch {
-        std.sys.IoError { .. } => { return }
+        std.sys.IoError { .. } => { return false }
     }
+    let whole = true
     for i in 0..items.len() {
         let .Some(it) = items.get_view(i) else { continue }
         if it.name.starts_with(".") || it.name == "_Media" || it.name == "node_modules" {
@@ -237,7 +246,7 @@ priv fn collect_md_paths(
         let abs = "$dir/${it.name}"
         let rel = if rel_prefix.is_empty() { it.name.clone() } else { "$rel_prefix/${it.name}" }
         match it.kind {
-            .Dir => collect_md_paths(abs, rel, mut rels, mut abss)
+            .Dir => { if !collect_md_paths(abs, rel, mut rels, mut abss) { whole = false } }
             .File => {
                 if it.name.ends_with(".md") {
                     rels.push(move rel)
@@ -247,6 +256,7 @@ priv fn collect_md_paths(
             _ => ()
         }
     }
+    whole
 }
 
 priv fn top_folder(rel: str) -> str {
@@ -275,7 +285,7 @@ priv fn title_from_rel(rel: str) -> str {
 pub fn load_vault(root: str) -> Vault needs { std.sys.Fs, std.tasks.Tasks } {
     let rels: Vec<str> = []
     let abss: Vec<str> = []
-    collect_md_paths(root, "", mut rels, mut abss)
+    let _ = collect_md_paths(root, "", mut rels, mut abss)
 
     let n = rels.len()
     let idxs: Vec<u64> = []
@@ -290,11 +300,7 @@ pub fn load_vault(root: str) -> Vault needs { std.sys.Fs, std.tasks.Tasks } {
         let body = disk.clone() ?? ""
         let (yaml_tags, clean_body) = split_frontmatter(body)
         let links = extract_wikilinks(clean_body)
-        let tags = extract_tags(clean_body)
-        for ti in 0..yaml_tags.len() {
-            let .Some(yt) = yaml_tags.get_view(ti) else { continue }
-            push_unique_str(mut tags, yt.to_owned())
-        }
+        let tags = all_tags(yaml_tags, clean_body)
         Note {
             title: title_from_rel(rel),
             folder: top_folder(rel),

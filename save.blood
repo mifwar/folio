@@ -142,8 +142,11 @@ pub fn reload_vault(mut s: App) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
         let old = s.recent[ri]
         s.recent[ri] = if old < map.len() { map[old] } else { home }
     }
+    // Undo survives when its note came back with the same text.
+    let u = s.undo_note
+    let same = u < map.len() && fresh.notes[map[u]].rel_path == s.vault.notes[u].rel_path && fresh.notes[map[u]].body == s.vault.notes[u].body
+    if same { s.undo_note = map[u] } else { s.undo_stack = [] }
     s.vault = move fresh
-    s.undo_stack = []
     s.undo_open = false
     clamp_caret(mut s)
     true
