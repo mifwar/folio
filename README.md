@@ -42,7 +42,7 @@ Click anywhere in a note and type. Only the line you are on shows its Markdown; 
 | Move between panes, and between the halves of Split | `⌃H` / `⌃L` |
 | Split the pane / close it | `⌘D` / `⇧⌘W` |
 | New tab / close tab | `⌘T` / `⌘W` |
-| Add a picture | copy an image or an image file, then `⌘V` |
+| Add a picture | drop it on a line of the note, or copy it and press `⌘V` |
 | Tick a task | click it, or `Space` in NORMAL mode |
 | Graph of links (point at a dot to see its links, click to open it, drag to move, scroll to zoom) | `⇧⌘G` |
 | Change the colours | `⇧⌘D` |
@@ -57,7 +57,7 @@ Click anywhere in a note and type. Only the line you are on shows its Markdown; 
 - **Links that keep working.** Renaming or moving a note updates every `[[link]]` to it. Backlinks, outline and tags are in the right-hand panel.
 - **Side by side.** Split into as many panes as you like, each with its own tabs. In Split view you can edit either half: the Markdown or the formatted note.
 - **Safe with sync.** Edits made in Obsidian, on your phone or on another Mac appear within about 6 seconds. If a note changed elsewhere while you were editing it, Folio never overwrites it: `:w!` keeps yours, `:e!` loads the other.
-- **Pictures.** `⌘V` saves a copied image as a file in your notes (the attachment folder set in Obsidian, or `_Media`) and shows it in the note. `![[name.png|300]]` sets the width.
+- **Pictures.** An image you drop or paste is saved as a file in your notes (the attachment folder set in Obsidian, or `_Media`) and shown in the note. Pictures also work inside a sentence, a list or a table, as SVG, and from the web with `![](https://…)`. `![[name.png|300]]` sets the width. A web picture is downloaded from its site when you open the note, then kept on your Mac.
 - **Deleting is reversible.** Deleted notes go to the macOS Trash.
 - **Vim editing.** Counts (`3dd`), motions (`dw`, `cj`, `dG`), undo, and commands such as `:w`, `:q`, `:vsp`, `:move` and `:42`.
 - **Six colour schemes.** `mocha`, `tokyonight`, `gruvbox`, `nord`, `rosepine` and `latte`; pick one with `:cs nord`.
@@ -75,7 +75,7 @@ Some shortcuts assume a numbered layout: `00 Quick Notes`, `01 Project`, `02 Are
 
 ### Not supported
 
-Obsidian plugins, Dataview, callouts, Mermaid, math and canvas. Pictures show when they are alone on their line; SVG and images from the web do not.
+Obsidian plugins, Dataview, callouts, Mermaid, math and canvas. Web pictures need an `https` address.
 
 ## Build
 

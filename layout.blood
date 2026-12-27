@@ -20,7 +20,6 @@ pub enum LineKind {
     TableHead
     Raw
     Hidden
-    Image
 }
 
 @derive(Copy, std.Eq)
@@ -32,10 +31,12 @@ pub enum SpanKind {
     Url
     Mark
     Space
+    /// A picture; drawn as one once it is loaded.
+    Pic
 }
 
 /// Source range `[a, b)`. `Mark` spans are syntax: hidden unless the caret is on the line.
-/// `la..lb` is the link target for `Wiki` / `Url`.
+/// `la..lb` is the target for `Wiki` / `Url` / `Pic`.
 @derive(Copy)
 pub struct Span {
     pub a: u64
@@ -52,6 +53,8 @@ pub struct Frag {
     pub cell: u64
     pub row: u64
     pub lead: f32
+    /// Drawn in place of the text.
+    pub pic: Option<Pic>
 }
 
 pub struct LineLay {
@@ -67,10 +70,10 @@ pub struct LineLay {
     /// Source column each visual row starts at (single-cell lines only).
     pub starts: Vec<u64>
     pub frags: Vec<Frag>
-    /// Picture under the text rows, and its size here.
-    pub pic: Option<ui.ImageId>
-    pub pic_w: f32
-    pub pic_h: f32
+    /// Top of each visual row, then the end of the last: a row is as tall as its pictures.
+    pub tops: Vec<f32>
+    /// Pictures of the line being edited, shown below its source.
+    pub under: Vec<Pic>
 }
 
 pub struct Prefix {
@@ -154,7 +157,7 @@ pub fn line_prefix(s: str) -> Prefix {
 }
 
 /// First index in `[from, to)` where `pat` starts, else `to`.
-priv fn find_in(s: str, pat: str, from: u64, to: u64) -> u64 {
+pub fn find_in(s: str, pat: str, from: u64, to: u64) -> u64 {
     let i = from
     while i + pat.len() <= to {
         let k: u64 = 0
@@ -163,6 +166,26 @@ priv fn find_in(s: str, pat: str, from: u64, to: u64) -> u64 {
         i += 1
     }
     to
+}
+
+/// The `)` closing a target that starts at `from`, else `to`. Names like `a (1).png` have their own.
+pub fn close_paren(s: str, from: u64, to: u64) -> u64 {
+    let depth: u64 = 0
+    for i in from..to {
+        if s.byte(i) == '(' { depth += 1 }
+        if s.byte(i) == ')' {
+            if depth == 0 { return i }
+            depth -= 1
+        }
+    }
+    to
+}
+
+/// Start of the last part of the path `s[from..to]`.
+pub fn base_name(s: str, from: u64, to: u64) -> u64 {
+    let at = from
+    for i in from..to { if s.byte(i) == '/' && i + 1 < to { at = i + 1 } }
+    at
 }
 
 /// Splits `s[from..to]` into spans that cover every byte. `in_comment` carries `%% .. %%` across lines.
@@ -213,6 +236,15 @@ pub fn inline_spans(s: str, from: u64, to: u64, mut in_comment: bool) -> Vec<Spa
                 seg = i
                 continue
             }
+        } else if b == '!' {
+            if embed_at(s, i, to) is .Some(e) {
+                ta = e.0.a
+                tb = e.0.b
+                kind = .Pic
+                la = e.0.la
+                lb = e.0.lb
+                close = e.1
+            }
         } else if b == '[' && i + 1 < to && s.byte(i + 1) == '[' {
             let e = find_in(s, "]]", i + 2, to)
             if e < to && e > i + 2 {
@@ -226,14 +258,13 @@ pub fn inline_spans(s: str, from: u64, to: u64, mut in_comment: bool) -> Vec<Spa
                     ta = pipe + 1
                 } else {
                     // No alias: show the basename of `folder/note`.
-                    ta = i + 2
+                    ta = base_name(s, i + 2, pipe)
                     tb = pipe
-                    for k in (i + 2)..pipe { if s.byte(k) == '/' && k + 1 < pipe { ta = k + 1 } }
                 }
             }
         } else if b == '[' {
             let e = find_in(s, "](", i + 1, to)
-            let c = find_in(s, ")", e, to)
+            let c = close_paren(s, e + 2, to)
             if e > i + 1 && c < to { ta = i + 1; tb = e; close = c + 1; kind = .Url; la = e + 2; lb = c }
         } else if b == 'h' && (find_in(s, "https://", i, to) == i || find_in(s, "http://", i, to) == i) {
             let e = i
@@ -271,7 +302,7 @@ priv fn is_table_sep(s: str) -> bool {
 }
 
 @derive(Copy)
-priv struct Glyph { at: u64, w: f32, span: u64, space: bool }
+priv struct Glyph { at: u64, w: f32, span: u64, space: bool, pic: Option<Pic> }
 
 /// Greedy word wrap of `spans` into `[x0, width)`; later rows start at `hang`.
 /// Appends fragments for `cell` and returns the source start of each visual row.
@@ -291,12 +322,16 @@ priv fn wrap_spans(
     let gs: Vec<Glyph> = []
     for si in 0..spans.len() {
         let sp = spans[si]
+        if pic_for(s, sp, m.pics, width - hang) is .Some(p) {
+            gs.push(Glyph { at: sp.a, w: p.w, span: si, space: false, pic: .Some(p) })
+            continue
+        }
         let slot = slot_for(kind, sp.kind)
         let i = sp.a
         while i < sp.b {
             let cp = cp_at(s, i)
             let w = if sp.kind == .Space { hang_unit(s, i) } else { char_w(m, slot, cp) }
-            gs.push(Glyph { at: i, w: w, span: si, space: cp == ' ' || cp == '\t' })
+            gs.push(Glyph { at: i, w: w, span: si, space: cp == ' ' || cp == '\t', pic: .None })
             i = utf8_next(s, i)
         }
     }
@@ -330,7 +365,7 @@ priv fn wrap_spans(
             let sp = spans[gs[i].span]
             let b = if j < gs.len() && gs[j].span == gs[i].span { gs[j].at } else { sp.b }
             let lead = (if i == row_from { start_x } else { 0.0 }) + (if i == jump_at { jump } else { 0.0 })
-            frags.push(Frag { span: Span { a: gs[i].at, b: b, ..sp }, cell: cell, row: row, lead: lead })
+            frags.push(Frag { span: Span { a: gs[i].at, b: b, ..sp }, cell: cell, row: row, lead: lead, pic: gs[i].pic })
             i = j
         }
         if end < gs.len() { starts.push(gs[end].at) }
@@ -347,6 +382,29 @@ priv fn hang_unit(s: str, i: u64) -> f32 {
     if s.byte(i) == '\t' { INDENT_PT } else { INDENT_PT / 2.0 }
 }
 
+/// Sets the row tops and the line's height, once its fragments are placed on `rows` rows.
+priv fn stack_rows(mut lay: LineLay, rows: u64) {
+    let tall = Vec.filled<f32>(rows, lay.row_h)
+    for f in lay.frags {
+        if f.pic is .Some(p) { if p.h + 12.0 > tall[f.row] { tall[f.row] = p.h + 12.0 } }
+    }
+    lay.h = lay.pad
+    lay.tops = []
+    for h in tall {
+        lay.tops.push(lay.h)
+        lay.h += h
+    }
+    lay.tops.push(lay.h)
+    for p in lay.under { lay.h += p.h + 12.0 }
+}
+
+/// Visual row at `y` points below the top of the line, the nearest when outside.
+pub fn row_at(lay: LineLay, y: f32) -> u64 {
+    let r: u64 = 0
+    while r + 2 < lay.tops.len() && lay.tops[r + 1] <= y { r += 1 }
+    r
+}
+
 @derive(Copy, std.Eq)
 pub enum Zone {
     Text
@@ -360,7 +418,7 @@ pub fn layout_line(s: str, zone: Zone, head: bool, in_comment0: bool, active: bo
     let n = s.len()
     let lay = LineLay {
         kind: .Body, y: 0.0, h: 0.0, pad: 0.0, row_h: 23.0, indent: 0.0, hang: 0.0,
-        cells: 1, cell_w: width, starts: [0], frags: [], pic: .None, pic_w: 0.0, pic_h: 0.0,
+        cells: 1, cell_w: width, starts: [0], frags: [], tops: [0.0], under: [],
     }
     if raw || zone == .Front || zone == .Fence || zone == .Code {
         lay.kind = if raw || zone == .Front { LineKind.Raw } else { LineKind.Code }
@@ -372,22 +430,8 @@ pub fn layout_line(s: str, zone: Zone, head: bool, in_comment0: bool, active: bo
         }
         let whole: Vec<Span> = [span(0, n, if zone == .Fence || zone == .Front { .Mark } else { .Plain })]
         lay.starts = wrap_spans(s, whole, lay.kind, m, lay.hang, lay.hang, 0, width, 0, 0, mut lay.frags)
-        lay.h = lay.starts.len().to_f32() * lay.row_h
+        stack_rows(mut lay, lay.starts.len())
         return lay
-    }
-    if embed_of(s) is .Some(e) {
-        if m.pics.get_cloned(e.0) is .Some(p) {
-            let want = if e.1 > 0.0 { e.1 } else { p.w }
-            lay.pic = .Some(p.id)
-            lay.pic_w = if want > width { width } else { want }
-            lay.pic_h = lay.pic_w * p.h / p.w
-            if !active {
-                lay.kind = .Image
-                lay.pad = 6.0
-                lay.h = lay.pic_h + 12.0
-                return lay
-            }
-        }
     }
     let t = s.trim()
     if !active && (t == "---" || t == "***" || t == "___") {
@@ -417,13 +461,14 @@ pub fn layout_line(s: str, zone: Zone, head: bool, in_comment0: bool, active: bo
             let ic = false
             let shown: Vec<Span> = []
             let all = inline_spans(s, a, b, mut ic)
-            for sp in all { if sp.kind != .Mark { shown.push(sp) } }
+            for sp in all { if sp.kind != .Mark { shown.push(or_name(s, sp, m)) } }
             let st = wrap_spans(s, shown, lay.kind, m, 10.0, 10.0, a, lay.cell_w - 10.0, c, a, mut lay.frags)
             if st.len() > rows { rows = st.len() }
         }
         lay.pad = 5.0
         lay.row_h = 21.0
-        lay.h = rows.to_f32() * lay.row_h + 10.0
+        stack_rows(mut lay, rows)
+        lay.h += lay.pad
         return lay
     }
 
@@ -452,7 +497,12 @@ pub fn layout_line(s: str, zone: Zone, head: bool, in_comment0: bool, active: bo
     let body = inline_spans(s, pre.end, n, mut ic)
     for sp in body {
         if sp.kind == .Mark && sp.b >= sp.a + 2 && s.byte(sp.a) == '%' { commented = true }
-        if active || sp.kind != .Mark { spans.push(sp) }
+        if active {
+            if pic_for(s, sp, m.pics, width) is .Some(p) { lay.under.push(p) }
+            spans.push(if sp.kind == .Pic { Span { kind: .Mark, ..sp } } else { sp })
+        } else if sp.kind != .Mark {
+            spans.push(or_name(s, sp, m))
+        }
         if sp.kind != .Mark && !s[sp.a..sp.b].trim().is_empty() { visible = true }
     }
     // A line that is nothing but `%% comment %%` (even as a bullet) disappears until edited.
@@ -462,9 +512,13 @@ pub fn layout_line(s: str, zone: Zone, head: bool, in_comment0: bool, active: bo
     }
     let x0 = if active { 0.0 } else { lay.hang }
     lay.starts = wrap_spans(s, spans, pre.kind, m, x0, lay.hang, pre.end, width, 0, 0, mut lay.frags)
-    lay.h = lay.pad + lay.starts.len().to_f32() * lay.row_h
-    if lay.pic is .Some(_) { lay.h += lay.pic_h + 12.0 }
+    stack_rows(mut lay, lay.starts.len())
     lay
+}
+
+/// A picture that is not there shows its name, dimmed.
+priv fn or_name(s: str, sp: Span, m: Metrics) -> Span {
+    if sp.kind == .Pic && !m.pics.contains(s[sp.la..sp.lb].trim()) { Span { kind: .Mark, ..sp } } else { sp }
 }
 
 /// Per-line parser state, so one line can be laid out again as active without its neighbours.
@@ -551,6 +605,7 @@ priv fn run_w(s: str, a: u64, b: u64, slot: u64, m: Metrics) -> f32 {
 }
 
 priv fn frag_w(s: str, lay: LineLay, f: Frag, to: u64, m: Metrics) -> f32 {
+    if f.pic is .Some(p) { return if to > f.span.a { p.w } else { 0.0 } }
     if f.span.kind == .Space {
         let x: f32 = 0.0
         for i in f.span.a..to { x += hang_unit(s, i) }
@@ -589,6 +644,12 @@ pub fn hit_row(s: str, lay: LineLay, cell: u64, row: u64, x: f32, m: Metrics) ->
         if f.row != row || f.cell != cell { continue }
         at += f.lead
         if x < at { return Hit { col: f.span.a, on_text: false, link: .None } }
+        last = f.span.b
+        if f.pic is .Some(p) {
+            if x < at + p.w { return Hit { col: if x < at + p.w * 0.5 { f.span.a } else { f.span.b }, on_text: true, link: .None } }
+            at += p.w
+            continue
+        }
         let slot = slot_for(lay.kind, f.span.kind)
         let i = f.span.a
         while i < f.span.b {
@@ -600,7 +661,6 @@ pub fn hit_row(s: str, lay: LineLay, cell: u64, row: u64, x: f32, m: Metrics) ->
             at += w
             i = utf8_next(s, i)
         }
-        last = f.span.b
     }
     // Past the end of a wrapped row: stay on this row, not the start of the next one.
     if row + 1 < lay.starts.len() && last >= lay.starts[row + 1] && last > lay.starts[row] {
@@ -711,12 +771,31 @@ test "vertical motion walks visual rows and keeps the column" {
     assert(step_row(lines, ctx, lays, 0, 10, 20.0, true, false, m, 80.0) == (1u64, 2u64))
 }
 
-test "a loaded picture takes its place, scaled to the column, and stays while its line is edited" {
+test "a loaded picture takes its place, scaled to the column, and moves below while its line is edited" {
     let m = test_metrics()
     let _ = m.pics.insert("a.png", Pic { id: ui.ImageId.none(), w: 800.0, h: 400.0 })
-    let idle = layout_line("![[a.png]]", .Text, false, false, false, false, m, 400.0)
-    assert(idle.kind == .Image && idle.pic_h == 200.0 && idle.h == 212.0)
+    let alone = layout_line("![[a.png]]", .Text, false, false, false, false, m, 400.0)
+    assert(alone.h == 212.0 && alone.frags.len() == 1)
     assert(layout_line("![[a.png]]", .Text, false, false, true, false, m, 400.0).h == 23.0 + 212.0)
-    assert(layout_line("![[a.png|100]]", .Text, false, false, false, false, m, 400.0).pic_h == 50.0)
-    assert(layout_line("![[b.png]]", .Text, false, false, false, false, m, 400.0).pic is .None)
+    assert(layout_line("![[a.png|100]]", .Text, false, false, false, false, m, 400.0).h == 62.0)
+    let gone = "x ![[y/b.png|50]]"
+    assert(shown_text(gone, layout_line(gone, .Text, false, false, false, false, m, 400.0)) == "x b.png")
+}
+
+test "a picture inside a sentence takes room between the words" {
+    let m = test_metrics()
+    let _ = m.pics.insert("a.png", Pic { id: ui.ImageId.none(), w: 100.0, h: 50.0 })
+    let s = "ab ![[a.png]] cd"
+    let wide = layout_line(s, .Text, false, false, false, false, m, 400.0)
+    assert(wide.starts.len() == 1 && wide.h == 62.0)
+    assert(hit_row(s, wide, 0, 0, 40.0, m).col == 6)
+    assert(hit_row(s, wide, 0, 0, 120.0, m).col == 11)
+    assert(hit_row(s, wide, 0, 0, 141.0, m).col == 14)
+    assert(est_x(s, wide, 14, m) == 140.0)
+    // Too narrow for both words beside it: rows keep their own heights.
+    let slim = layout_line(s, .Text, false, false, false, false, m, 110.0)
+    assert(slim.tops == [0.0, 23.0, 85.0, 108.0])
+    assert(row_at(slim, -5.0) == 0 && row_at(slim, 84.0) == 1 && row_at(slim, 85.0) == 2 && row_at(slim, 999.0) == 2)
+    let cell = "| ![[a.png]] | b |"
+    assert(layout_line(cell, .Text, false, false, false, false, m, 400.0).h == 72.0)
 }
