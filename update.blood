@@ -1,9 +1,14 @@
 namespace folio
 
-// Updates are done by `folio-update` (see README), which cannot replace folio while it is open.
+// Updates are done by `scripts/folio-update`, which cannot replace folio while it is open.
 // It leaves word in its state folder; folio shows that, and starts it when quitting.
 
-priv fn updater_path(home: str) -> str { "$home/.local/bin/folio-update" }
+/// The menu item, dialogs and script runs, in native/updates.m.
+pub extern service Updates {
+    fn init() = "folio_updates_init"
+    fn check() = "folio_check_updates"
+    fn after_quit() = "folio_update_after_quit"
+}
 
 priv fn updater_file(home: str, name: str) -> str { "$home/Library/Application Support/folio-update/$name" }
 
@@ -15,56 +20,22 @@ priv fn first_line(path: str) -> str needs { std.sys.Fs } {
     ""
 }
 
-/// Picks up what the updater said since the last look.
+/// Picks up a version the updater found, for the status bar.
 pub fn check_updater(mut s: App) needs { std.sys.Fs } {
     s.update_ready = first_line(updater_file(s.home, "available"))
-    if !s.update_asked { return }
-    let msg = first_line(updater_file(s.home, "last-message"))
-    if msg.is_empty() { return }
-    s.update_asked = false
-    s.status = if s.update_ready.is_empty() { msg } else { "Folio ${s.update_ready} is ready: quit to install it" }
 }
 
-/// `:update`: asks the updater to look now. The answer shows up through `check_updater`.
-pub fn ask_updater(mut s: App) needs { std.sys.Fs, std.sys.Process } {
-    let _ = try { std.sys.Fs.remove(updater_file(s.home, "last-message"))? }
-    s.update_asked = start_updater(s.home, "")
-    s.status = if s.update_asked { "checking for updates..." } else { "the updater is not installed: see \"Updates\" in the README" }
-}
-
-/// Starts the updater on its own, so it neither holds folio up nor stops with it.
-pub fn start_updater(home: str, arg: str) -> bool needs { std.sys.Fs, std.sys.Process } {
-    let path = updater_path(home)
-    let cmd = std.sys.command("/bin/sh")
-    std.sys.arg(mut cmd, "-c")
-    std.sys.arg(mut cmd, "nohup /bin/bash \"$$0\" $$1 >>\"$$2\" 2>&1 </dev/null &")
-    std.sys.arg(mut cmd, path)
-    std.sys.arg(mut cmd, arg)
-    std.sys.arg(mut cmd, "$home/Library/Logs/folio-update.log")
-    try {
-        if !std.sys.Fs.exists(path)? { return false }
-        let _ = std.sys.Process.run(cmd)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
-        std.sys.Nonzero { .. } => false
-    }
-}
-
-test "updater messages reach the status bar once" {
+test "a waiting update shows until it is gone" {
     provide { std.sys.MemFs, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/v")?
         std.sys.write_text("/v/Home.md", "home")?
         std.sys.Fs.make_dir_all("/h/Library/Application Support/folio-update")?
-        let s = new_app(load_vault("/v"), "/h", load_key_config("/h"), [], "before")
-        std.sys.write_text(updater_file("/h", "last-message"), "Folio 1.0.0 is current\n")?
-        check_updater(mut s)
-        assert(s.status == "before" && s.update_ready == "")
-        s.update_asked = true
-        check_updater(mut s)
-        assert(s.status == "Folio 1.0.0 is current" && !s.update_asked)
+        let s = new_app(load_vault("/v"), "/h", load_key_config("/h"), [], "")
         std.sys.write_text(updater_file("/h", "available"), "1.1.0\n")?
         check_updater(mut s)
-        assert(s.update_ready == "1.1.0" && s.status == "Folio 1.0.0 is current")
+        assert(s.update_ready == "1.1.0")
+        std.sys.Fs.remove(updater_file("/h", "available"))?
+        check_updater(mut s)
+        assert(s.update_ready == "")
     }
 }

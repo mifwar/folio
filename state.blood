@@ -36,7 +36,7 @@ pub enum Msg {
     CycleTab { delta: i64 }
     SplitPane { pane: u64, dir: SplitDir }
     ClosePane { pane: u64 }
-    ResizeSplit { node_idx: u64, delta: f32 }
+    ResizeSplit { node_idx: u64, moved: f32, start: bool }
     ToggleFolder { folder: str }
     StepCurrentPane { delta: i64 }
     JumpEdge { bottom: bool }
@@ -75,10 +75,14 @@ pub enum Msg {
     OpenExternal
     OpenKeyConfig
     ToggleGraph
+    CheckUpdates
     ToggleGraphOrphans
     GraphZoom { factor: f32 }
     GraphReset
-    GraphPan { dx: f32, dy: f32 }
+    /// How far the mouse is from where the drag began; `start` on the press itself.
+    GraphPan { dx: f32, dy: f32, start: bool }
+    ShowGraph
+    CloseGraph
     OpenFromGraph { idx: u64 }
     ToggleBookmarks
     CollapseAllFolders
@@ -102,7 +106,12 @@ pub struct App {
     pub keys: KeyConfig
     pub bookmarks: Vec<str>
     pub show_bookmarks: bool
+    /// The graph has a tab in `graph_pane`; `show_graph` when that tab is in front.
+    pub graph_tab: bool
+    pub graph_pane: u64
     pub show_graph: bool
+    /// What a mouse drag on the graph or a split divider started from.
+    pub drag_base: (f32, f32)
     pub graph: GraphState
     pub panes: Vec<EditorPane>
     pub active_pane: u64
@@ -147,9 +156,8 @@ pub struct App {
     pub pick_move: bool
     /// Path of the note a first ⇧⌘⌫ asked about.
     pub trash_ask: str
-    /// Version waiting for folio to quit, or ""; and whether `:update` awaits an answer.
+    /// Version waiting for folio to quit, or "".
     pub update_ready: str
-    pub update_asked: bool
     /// Notes in the order they were last shown, newest last.
     pub recent: Vec<u64>
     pub sidebar_row: u64
@@ -344,12 +352,58 @@ priv fn close_tab_in_pane(mut p: EditorPane, tab_idx: u64) {
     }
 }
 
+/// The graph covers the active pane.
+pub fn graph_shown(s: App) -> bool { s.show_graph && s.graph_pane == active_pane_id(s) }
+
+/// Puts the note back in front in the active pane. The graph keeps its tab.
+pub fn hide_graph(mut s: App) {
+    if graph_shown(s) { s.show_graph = false }
+}
+
+pub fn close_graph(mut s: App) {
+    s.graph_tab = false
+    s.show_graph = false
+}
+
+/// Recomputes the graph, keeping zoom and position.
+pub fn refresh_graph(mut s: App, orphans: bool) {
+    let at = (s.graph.zoom, s.graph.pan_x, s.graph.pan_y)
+    s.graph = compute_graph(s.vault.notes.view_of(), orphans, palette(s.theme))
+    s.graph.zoom = at.0
+    s.graph.pan_x = at.1
+    s.graph.pan_y = at.2
+}
+
+/// Brings the graph to the front, opening its tab in the active pane if it has none.
+pub fn show_graph_tab(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    leave_insert(mut s, mut cmds)
+    if s.graph_tab { activate_pane(mut s, s.graph_pane) }
+    s.graph_tab = true
+    s.graph_pane = active_pane_id(s)
+    s.show_graph = true
+    s.show_help = false
+    s.focus = .Editor
+    let orphans = s.graph.show_orphans
+    refresh_graph(mut s, orphans)
+}
+
+/// Keys that would move in or change the note the graph is covering.
+pub fn hits_hidden_note(s: App, msg: Msg) -> bool {
+    if !graph_shown(s) || s.focus != .Editor || s.cmd_mode || s.pick_open { return false }
+    match msg {
+        .VimOp { .. } | .VimMotion { .. } | .VimDigit { .. } | .DeleteChar | .PasteLine { .. } | .UndoNote
+        | .EnterInsert { .. } | .InsertLineAbove | .StepCurrentPane { .. } | .JumpEdge { .. } | .ActivateCurrent => true
+        _ => false
+    }
+}
+
 priv fn push_history(mut s: App, idx: u64) {
     let cur = active_note_idx(s)
     let pid = active_pane_id(s)
     if pid < s.panes.len() {
         open_note_in_pane(mut s.panes[pid], idx, false)
     }
+    hide_graph(mut s)
     s.insp_sel = 0
     if cur == idx && s.history.len() > 0 { return }
     while s.history.len() > s.hist_pos + 1 {

@@ -138,7 +138,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
-    let editing = s.focus == .Editor && !s.show_help && !s.show_graph
+    let editing = s.focus == .Editor && !s.show_help && !graph_shown(s)
     bind_shortcuts(mut v, s.vim_mode, s.vim_insert, s.cmd_mode, s.keys, editing)
     let p = palette(s.theme)
     let cur_ni = active_note_idx(s)
@@ -592,8 +592,6 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                         }
                     }
                 }
-            } else if s.show_graph {
-                draw_graph_view(mut v, s, p, v.width() - sb_w - in_w - 248.0, v.height() - 136.0)
             } else {
                 let can_close = live_pane_ids(s).len() > 1
                 v.row("panes_area", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
@@ -746,9 +744,7 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                     }
                 }
                 if !s.update_ready.is_empty() {
-                    v.row("st_upd_w", ui.Box { w: .Hug, align: .Center, style: st_pill_green }) { mut v =>
-                        v.text("st_upd", "Folio ${s.update_ready} ready · quit to update", st_pill_green)
-                    }
+                    v.button_styled("st_upd", "Update to ${s.update_ready}", st_pill_green, Msg.CheckUpdates)
                 }
                 v.text("st_hints", "j/k line · i/o/cc edit · dd/yy/p · u undo · :w/:q · jk/Esc · ? help", st_meta)
             }

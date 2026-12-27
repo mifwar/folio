@@ -112,6 +112,7 @@ pub fn close_pane_at(mut s: App, target_pane: u64) {
     let .Some((parent_idx, sibling_idx)) = find_parent_of_leaf(s.split_nodes, s.split_root, target_pane) else { return }
     let .Some(sib) = s.split_nodes.get_cloned(sibling_idx) else { return }
     s.split_nodes[parent_idx] = move sib
+    if s.graph_pane == target_pane { close_graph(mut s) }
 
     let next_live = live_pane_ids(s)
     if next_live.len() > 0 {
@@ -123,21 +124,14 @@ pub fn close_pane_at(mut s: App, target_pane: u64) {
     s.status = "closed pane"
 }
 
-pub fn resize_split_node(mut s: App, node_idx: u64, delta_px: f32) {
+/// `moved` is the share of the split the divider went since the drag began.
+pub fn resize_split_node(mut s: App, node_idx: u64, moved: f32, start: bool) {
     if node_idx >= s.split_nodes.len() { return }
-    match s.split_nodes[node_idx] {
-        .Leaf { pane_id: _ } => {}
-        .Branch { dir, ratio, first, second } => {
-            let scale = if dir == .Horizontal { 900.0 } else { 680.0 }
-            let next_r = ratio + (delta_px / scale)
-            let clamped = if next_r < 0.18 { 0.18 } else if next_r > 0.82 { 0.82 } else { next_r }
-            s.split_nodes[node_idx] = SplitNode.Branch {
-                dir: dir,
-                ratio: clamped,
-                first: first,
-                second: second,
-            }
-        }
+    if s.split_nodes[node_idx] is .Branch { dir, ratio, first, second } {
+        if start { s.drag_base = (ratio, 0.0) }
+        let next_r = s.drag_base.0 + moved
+        let clamped = if next_r < 0.18 { 0.18 } else if next_r > 0.82 { 0.82 } else { next_r }
+        s.split_nodes[node_idx] = SplitNode.Branch { dir: dir, ratio: clamped, first: first, second: second }
     }
 }
 

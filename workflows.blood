@@ -54,7 +54,7 @@ pub fn open_daily_note(mut s: App) needs { std.sys.Fs, std.sys.Process } {
         if s.vault.notes[i].rel_path == rel || s.vault.notes[i].title == today {
             let pid = active_pane_id(s)
             if pid < s.panes.len() { open_note_in_pane(mut s.panes[pid], i, true) }
-            s.show_graph = false
+            hide_graph(mut s)
             s.focus = .Editor
             s.editor_line = 0
             clamp_caret(mut s)
@@ -95,7 +95,7 @@ pub fn open_daily_note(mut s: App) needs { std.sys.Fs, std.sys.Process } {
         open_note_in_pane(mut s.panes[pid], new_idx, true)
         s.panes[pid].view_mode = .Split
     }
-    s.show_graph = false
+    hide_graph(mut s)
     s.focus = .Editor
     s.editor_line = 0
     clamp_caret(mut s)
@@ -126,7 +126,7 @@ pub fn create_zk_note(mut s: App) needs { std.sys.Fs, std.sys.Process } {
         open_note_in_pane(mut s.panes[pid], new_idx, true)
         s.panes[pid].view_mode = .Split
     }
-    s.show_graph = false
+    hide_graph(mut s)
     s.focus = .Editor
     s.editor_line = 0
     clamp_caret(mut s)
@@ -137,7 +137,7 @@ pub fn open_homepage(mut s: App) {
     if find_note_by_title(s.vault.notes.view_of(), "Home") is .Some(idx) {
         let pid = active_pane_id(s)
         if pid < s.panes.len() { open_note_in_pane(mut s.panes[pid], idx, true) }
-        s.show_graph = false
+        hide_graph(mut s)
         s.focus = .Editor
         s.editor_line = 0
         clamp_caret(mut s)

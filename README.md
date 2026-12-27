@@ -13,10 +13,10 @@ Your notes stay plain `.md` files in a normal folder. There is no account, datab
 You need an Apple silicon Mac with macOS 15 or later.
 
 1. Download `Folio-<version>.zip` from [Releases](https://github.com/mifwar/folio/releases/latest) and unzip it.
-2. Move `Folio.app` to `~/Applications` (the Applications folder in your home folder; create it if needed).
+2. Move `Folio.app` to `~/Applications` (the Applications folder in your home folder; create it if needed) or `/Applications`.
 3. Open it. The app is not notarized by Apple, so macOS blocks it the first time: go to **System Settings → Privacy & Security** and choose **Open Anyway**.
 
-To get new versions automatically, see [Updates](#updates-and-releases). To build it yourself, see [Build](#build).
+New versions arrive through **Folio ▸ Check for Updates…**; see [Updates](#updates). To build it yourself, see [Build](#build).
 
 ## Choose your notes folder
 
@@ -43,7 +43,7 @@ Click anywhere in a note and type. Only the line you are on shows its Markdown; 
 | Split the pane / close it | `⌘D` / `⇧⌘W` |
 | New tab / close tab | `⌘T` / `⌘W` |
 | Tick a task | click it, or `Space` in NORMAL mode |
-| Graph of links | `⇧⌘G` |
+| Graph of links (drag to move, click a dot to open it) | `⇧⌘G` |
 | Change the colours | `⇧⌘D` |
 | All shortcuts | `?` |
 
@@ -87,37 +87,37 @@ blood build --release -o folio
 
 `scripts/release.sh --dry-run` builds the whole app at `dist/Folio.app`. `./folio --bench` prints how long it takes to read your notes.
 
-## Updates and releases
+## Updates
 
-Folio is built on one Mac and published as a GitHub Release. Every Mac, including that one, installs it from there with `folio-update`. Neither script needs anything beyond macOS and a logged-in [`gh`](https://cli.github.com/); only the release Mac needs Blood.
+Folio looks for a new version when it opens and every 4 hours, by asking GitHub for the latest release. When there is one, **Update to X** appears in the bottom bar.
 
-### Publish a release
+- **Folio ▸ Check for Updates…** (or `:update`) looks right away. **Update and Restart** saves your notes, installs the new version and opens Folio again.
+- If you choose Later, the update installs the next time you quit.
 
-1. Raise `version` in `package.blood` as part of a normal change, merge it and pull `main`. Nothing is edited or committed during a release, so the tag always points at the exact `main` commit that was built.
-2. Run `scripts/release.sh`.
+No account is needed. Your notes and `~/.config/folio` are not touched.
 
-It refuses to run unless `main` is clean and matches `origin/main` and the version is new. It then runs `blood check` and `blood test`, builds and signs the whole app from this repo (`packaging/` and `assets/`), writes the version into its `Info.plist`, and publishes `v<version>` with the zip, its SHA-256 and `folio-update`. `scripts/release.sh --dry-run` builds and checks `dist/Folio-<version>.zip` from any branch without publishing.
-
-### Set up a Mac for automatic updates
-
-No checkout or compiler is needed. Install `gh` (`brew install gh`), run `gh auth login`, close Folio, then:
+The work is done by a small script inside the app, [`folio-update`](scripts/folio-update). You can also run it yourself, for example to install Folio on another Mac without a browser:
 
 ```sh
 mkdir -p ~/.local/bin
-gh release download -R mifwar/folio -p folio-update -D ~/.local/bin --clobber
+curl -fsSL -o ~/.local/bin/folio-update https://github.com/mifwar/folio/releases/latest/download/folio-update
 chmod +x ~/.local/bin/folio-update
-~/.local/bin/folio-update                  # install or update now
-~/.local/bin/folio-update --install-agent  # then at login and every 4 hours
+~/.local/bin/folio-update
 ```
 
-From 0.5.0 on, `folio-update` updates itself along with the app. To get past an older one, repeat the first three commands.
+- `folio-update --rollback` goes back to the previous version (close Folio first). Only a version newer than the one you left is installed after that.
+- `folio-update --install-agent` also updates while Folio is closed: at login and every 4 hours. `--uninstall-agent` stops that. Its log is `~/Library/Logs/folio-update.log`.
 
-- `folio-update --rollback` goes back to the previous version (close Folio first). The version you left is not reinstalled automatically, only a newer one. Run it again to return.
-- `folio-update --uninstall-agent` stops automatic updates. The log is `~/Library/Logs/folio-update.log`.
+The previous version is kept in `~/Library/Application Support/folio-update`, and an interrupted update is repaired on the next run. `~/.local/bin/folio` becomes a link to the app's binary.
 
-An update waits while Folio is open and never quits it. Folio shows "ready · quit to update" in the bottom bar and installs it when you quit; `:update` checks right away. An interrupted swap is repaired on the next run. `~/.local/bin/folio` becomes a link to the app's binary; the file it replaces is kept in `~/Library/Application Support/folio-update`, next to the previous version. Your vault and `~/.config/folio` are not touched.
+**What the checks prove.** The SHA-256, the signature, the bundle id and the version are all checked before the installed app is touched. The app is ad-hoc signed, so this shows the download is complete and unaltered since it was built, not who built it. Trust rests on access to this GitHub repo.
 
-**What the checks prove.** The SHA-256, the signature, the bundle id and the version are all checked before the installed app is touched. The app is ad-hoc signed, so this shows the download is complete and unaltered since it was built, not who built it. Anyone who can publish releases in this repo can ship an app that passes; trust rests on GitHub access.
+### Publish a release
+
+1. Raise `version` in `package.blood`, commit and push to `main`.
+2. Run `scripts/release.sh` (needs `gh`, logged in).
+
+It refuses to run unless `main` is clean and matches `origin/main` and the version is new. It then runs the checks and tests, builds and signs the app, and publishes `v<version>` with the zip, its SHA-256 and `folio-update`. `--dry-run` builds and checks `dist/Folio-<version>.zip` from any branch without publishing. `scripts/test-updater.sh` tests both scripts in a temporary home folder.
 
 ## License
 

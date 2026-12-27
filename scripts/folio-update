@@ -1,15 +1,16 @@
 #!/bin/bash
-# Install or update ~/Applications/Folio.app from GitHub Releases. See README, "Releases and updates".
+# Install or update Folio.app from GitHub Releases. See README, "Updates".
+# The copy inside an app updates that app; any other copy looks after ~/Applications/Folio.app.
 set -euo pipefail
 
-usage="usage: folio-update [--after-quit | --rollback | --install-agent | --uninstall-agent]"
+usage="usage: folio-update [--after-quit | --restart | --rollback | --install-agent | --uninstall-agent]"
 REPO=mifwar/folio
 BUNDLE_ID=com.mifwar.folio
-# launchd gives agents only /usr/bin:/bin:/usr/sbin:/sbin, which has no gh.
-PATH="/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
+URL="https://github.com/$REPO/releases"
+PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 APP="$HOME/Applications/Folio.app"
+case "$0" in */Folio.app/Contents/Resources/folio-update) APP="${0%/Contents/Resources/folio-update}" ;; esac
 BIN="$APP/Contents/MacOS/folio"
 CLI="$HOME/.local/bin/folio"
 SELF="$HOME/.local/bin/folio-update"
@@ -24,12 +25,17 @@ HELD="$STATE/held-version"  # version rolled back from; only a newer one may ins
 
 AGENT=com.mifwar.folio-update
 PLIST="$HOME/Library/LaunchAgents/$AGENT.plist"
-LAUNCHCTL="${FOLIO_LAUNCHCTL:-launchctl}" # tests replace this
+# Tests replace these.
+LAUNCHCTL="${FOLIO_LAUNCHCTL:-launchctl}"
+CURL="${FOLIO_CURL:-curl}"
+OPEN="${FOLIO_OPEN:-open}"
 
 say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
 # Say how the run ended, to Folio too.
 report() { say "$*"; echo "$*" >"$MESSAGE"; }
 die() { say "error: $*" >&2; [ ! -d "$STATE" ] || echo "update failed: $*" >"$MESSAGE"; exit 1; }
+
+fetch() { "$CURL" -fsSL --connect-timeout 10 --max-time 300 "$@"; }
 
 is_version() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
 newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
@@ -100,8 +106,9 @@ update() {
   if [ -e "$APP" ]; then
     installed=$(version_of "$APP") || die "$APP is not a Folio bundle I recognise; leaving it alone"
   fi
-  command -v gh >/dev/null || die "gh not found in $PATH"
-  tag=$(gh release view -R "$REPO" --json tagName --jq .tagName) || die "could not read the latest release (is gh logged in?)"
+  # /releases/latest redirects to /releases/tag/vX.Y.Z.
+  tag=$(fetch -o /dev/null -w '%{url_effective}' "$URL/latest") || die "could not reach GitHub"
+  tag=${tag##*/}
   latest=${tag#v}
   is_version "$latest" || die "unexpected release tag: $tag"
 
@@ -120,10 +127,13 @@ update() {
     return
   fi
 
+  case "$APP" in */AppTranslocation/*) die "move Folio to the Applications folder first" ;; esac
+  mkdir -p "$(dirname "$APP")"
+  [ -w "$(dirname "$APP")" ] || die "no permission to change $(dirname "$APP")"
   mkdir "$STAGED"
   zip="$STAGED/Folio-$latest.zip"
-  gh release download "$tag" -R "$REPO" -D "$STAGED" -p "Folio-$latest.zip" -p "Folio-$latest.zip.sha256" ||
-    die "download failed"
+  { fetch -o "$zip" "$URL/download/$tag/Folio-$latest.zip" &&
+    fetch -o "$zip.sha256" "$URL/download/$tag/Folio-$latest.zip.sha256"; } || die "download failed"
   [ -f "$zip" ] && [ -f "$zip.sha256" ] || die "download is incomplete"
   sum=$(cut -d' ' -f1 "$zip.sha256")
   [ "$sum" = "$(shasum -a 256 "$zip" | cut -d' ' -f1)" ] || die "checksum does not match"
@@ -186,7 +196,7 @@ uninstall_agent() {
 
 main() {
   case "${1:-}" in
-    "" | --rollback | --after-quit) ;;
+    "" | --rollback | --after-quit | --restart) ;;
     --install-agent) install_agent; return ;;
     --uninstall-agent) uninstall_agent; return ;;
     -h | --help) echo "$usage"; return ;;
@@ -202,11 +212,15 @@ main() {
     exit "$rc"
   fi
 
-  trap 'settle; rm -rf "$STAGED"' EXIT
+  # After --restart Folio opens again even if the update failed.
+  local reopen=:
+  [ "${1:-}" != --restart ] || reopen="$OPEN \"\$APP\""
+  # shellcheck disable=SC2064 # $reopen is chosen now, on purpose
+  trap "settle; rm -rf \"\$STAGED\"; $reopen" EXIT
   trap 'exit 1' INT TERM HUP
   settle
   rm -rf "$STAGED"
-  if [ "${1:-}" = --after-quit ]; then
+  if [ "${1:-}" = --after-quit ] || [ "${1:-}" = --restart ]; then
     # Folio starts this as it quits: give it a moment to be gone.
     for _ in 1 2 3 4 5 6 7 8 9 10; do is_running || break; sleep 0.5; done
   fi

@@ -165,17 +165,31 @@ priv fn fit_graph(nodes: Vec<GraphNode>, w: f32, h: f32) -> (f32, f32, f32) {
     (if k > 2.5 { 2.5 } else if k < 0.1 { 0.1 } else { k }, (x0 + x1) * 0.5, (y0 + y1) * 0.5)
 }
 
+/// The note whose dot is nearest to a point, within `reach`.
+priv fn node_at(nodes: Vec<GraphNode>, x: f32, y: f32, reach: f32) -> Option<u64> {
+    let best = reach * reach
+    let hit: Option<u64> = .None
+    for n in nodes {
+        let d = (n.x - x) * (n.x - x) + (n.y - y) * (n.y - y)
+        if d <= best { best = d; hit = .Some(n.note_idx) }
+    }
+    hit
+}
+
 test "the graph fits its box and is centred" {
     let nd = GraphNode { note_idx: 0, x: -600.0, y: 0.0, degree: 1, color: ui.Color.clear() }
     let far = GraphNode { note_idx: 1, x: 1000.0, y: 400.0, degree: 1, color: ui.Color.clear() }
     let (k, mx, my) = fit_graph([nd, far], 860.0, 660.0)
     assert(mx == 200.0 && my == 200.0)
     assert((1000.0 - mx) * k <= 400.0 && k > 0.45)
+    assert(node_at([nd, far], 995.0, 402.0, 10.0) == .Some(1u64) && node_at([nd, far], 0.0, 0.0, 10.0) == .None)
 }
 
-pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette, w: f32, h: f32) {
-    let st_wrap = v.style(ui.Style { bg: .Some(p.base), pad: ui.Insets.all(14.0) })
-    let st_hdr = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(16.0, 1) })
+pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette, all_w: f32, all_h: f32) {
+    // The list of hubs gives way in a narrow pane; the header row takes 36.
+    let hubs = all_w > 640.0
+    let w = if hubs { all_w - 220.0 } else { all_w }
+    let h = all_h - 36.0
     let st_meta = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.5, 0) })
     let st_btn = v.style(ui.Style {
         bg: .Some(p.surface0),
@@ -216,31 +230,22 @@ pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette, w: f32, h: f32) 
     let edge_col = p.surface1
     let ring_col = p.lavender
 
-    v.col("graph_view", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: st_wrap }) { mut v =>
-        v.row("gv_hdr", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
+    v.col("graph_view", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        v.row("gv_hdr", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
             v.row("gv_hl", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                v.text("gv_t", "Graph View", st_hdr)
-                v.text("gv_cnt", "${g.nodes.len()} nodes · ${g.edges.len()} links · drag to pan", st_meta)
+                v.text("gv_cnt", "${g.nodes.len()} nodes · ${g.edges.len()} links · drag to move · click a dot to open it", st_meta)
             }
             v.row("gv_hr", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 v.button_styled("gv_orph", if g.show_orphans { "Orphans: On" } else { "Orphans: Off" }, if g.show_orphans { st_btn_on } else { st_btn }, Msg.ToggleGraphOrphans)
                 v.button_styled("gv_zm", "−", st_btn, Msg.GraphZoom { factor: 0.8 })
                 v.button_styled("gv_zr", "Reset", st_btn, Msg.GraphReset)
                 v.button_styled("gv_zp", "+", st_btn, Msg.GraphZoom { factor: 1.25 })
-                v.button_styled("gv_cls", "Close", st_btn, Msg.ToggleGraph)
             }
         }
 
         v.row("gv_body", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
             // Metal GPU Canvas
             v.row("gv_cwrap", ui.Box { w: .Fill, h: .Fill, style: st_canvas_box }) { mut v =>
-                v.on_drag({ ev =>
-                    if ev.kind == .Move {
-                        .Some(Msg.GraphPan { dx: ev.dx, dy: ev.dy })
-                    } else {
-                        .None
-                    }
-                })
                 let nodes = g.nodes.clone()
                 let edges = g.edges.clone()
                 let (fit, mx, my) = fit_graph(nodes, w, h)
@@ -248,6 +253,19 @@ pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette, w: f32, h: f32) 
                 let cx = w * 0.5 + g.pan_x - mx * zoom
                 let cy = h * 0.5 + g.pan_y - my * zoom
                 let size = ui.Size { w: w, h: h }
+                v.on_drag({ ev =>
+                    let still = ev.dx * ev.dx + ev.dy * ev.dy < 16.0
+                    match ev.kind {
+                        .Start => .Some(Msg.GraphPan { dx: 0.0, dy: 0.0, start: true })
+                        .Move => .Some(Msg.GraphPan { dx: ev.dx, dy: ev.dy, start: false })
+                        .End => {
+                            if !still { return .None }
+                            let hit = node_at(nodes, (ev.x - ev.rect.x - cx) / zoom, (ev.y - ev.rect.y - cy) / zoom, 12.0 / zoom)
+                            if hit is .Some(ni) { .Some(Msg.OpenFromGraph { idx: ni }) } else { .None }
+                        }
+                        _ => .None
+                    }
+                })
                 let dot = if zoom > 1.4 { 1.4 } else if zoom < 0.6 { 0.6 } else { zoom }
                 v.stack("gv_layers", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
                     for part in 0..(edges.len() + CANVAS_STROKES - 1) / CANVAS_STROKES {
@@ -281,6 +299,7 @@ pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette, w: f32, h: f32) 
                 }
             }
 
+            if !hubs { return }
             // Right Hub Notes panel (click any top-connected note to jump straight to it!)
             v.col("gv_hubs", ui.Box { w: .Fixed { pt: 210.0 }, h: .Fill, gap: 4.0 }) { mut v =>
                 v.text("gv_ht", "CONNECTED HUBS", st_meta)

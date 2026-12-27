@@ -35,7 +35,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         let bookmarks = load_bookmarks(vault.root)
         let app = new_app(move vault, move home, move keys, move bookmarks, "indexed in ${elapsed_ms}ms")
 
-        provide { ui.WindowHost } {
+        provide { ui.WindowHost, Updates } {
             // `ui.app.run` exits without a word when the window closes; asking lets Quit save first.
             let win = ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1320.0, h: 840.0 }, close: .Ask } }
             let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -74,12 +74,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                     }
                     // Anything else done in between takes back the first ⇧⌘⌫.
                     if !(msg is .TrashNote) { s.trash_ask = "" }
+                    if hits_hidden_note(s, msg) { return }
                     if act_on_selection(mut s, msg, mut cmds) { return }
                     let is_ed = msg is .Ed { .. }
                     update(mut s, move msg, mut cmds)
                     settle(mut s, was, path, is_ed, mut cmds)
                 },
             ) {
+                Updates.init()
                 if r.has_open_error(ui.app.MAIN) { return 2 }
             }
             0
@@ -109,7 +111,10 @@ pub fn new_app(move vault: Vault, move home: str, move keys: KeyConfig, move boo
         keys: move keys,
         bookmarks: move bookmarks,
         show_bookmarks: false,
+        graph_tab: false,
+        graph_pane: 0,
         show_graph: false,
+        drag_base: (0.0, 0.0),
         graph: move init_graph,
         panes: [new_pane(start_idx, .Preview, start_body)],
         active_pane: 0,
@@ -144,7 +149,6 @@ pub fn new_app(move vault: Vault, move home: str, move keys: KeyConfig, move boo
         pick_move: false,
         trash_ask: "",
         update_ready: "",
-        update_asked: false,
         recent: [start_idx],
         sidebar_row: 0,
         sidebar_scroll: 0,
@@ -196,9 +200,10 @@ priv fn settle(mut s: App, was: (u64, u64, u64, u64), was_path: str, is_ed: bool
     if !is_ed && s.vim_insert && s.focus == .Editor && !s.cmd_mode && !s.pick_open { cmds.focus(editor_id(s, pid)) }
 }
 
-fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, Updates } {
     match move msg {
         Msg.SelectNote { idx } => {
+            hide_graph(mut s)
             let pid = active_pane_id(s)
             if pid < s.panes.len() {
                 open_note_in_pane(mut s.panes[pid], idx, true)
@@ -455,6 +460,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
         Msg.SelectTab { pane, tab_idx } => {
             if pane < s.panes.len() {
                 activate_pane(mut s, pane)
+                hide_graph(mut s)
                 s.focus = .Editor
                 if tab_idx < s.panes[pane].tabs.len() { s.panes[pane].active_tab = tab_idx }
                 clamp_caret(mut s)
@@ -462,7 +468,9 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
         }
         Msg.CloseTab { pane, tab_idx } => {
             let pid = if pane == 999 || pane >= s.panes.len() { active_pane_id(s) } else { pane }
-            if pid < s.panes.len() {
+            if tab_idx == 999 && s.show_graph && s.graph_pane == pid {
+                close_graph(mut s)
+            } else if pid < s.panes.len() {
                 if s.panes[pid].tabs.len() <= 1 && live_pane_ids(s).len() > 1 {
                     close_pane_at(mut s, pid)
                 } else {
@@ -475,10 +483,19 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
         Msg.CycleTab { delta } => {
             let pid = active_pane_id(s)
             if pid < s.panes.len() {
-                let n = s.panes[pid].tabs.len().to_i64()
+                // The graph's tab comes after the notes.
+                let notes = s.panes[pid].tabs.len().to_i64()
+                let n = notes + (if s.graph_tab && s.graph_pane == pid { 1 } else { 0 })
                 if n > 1 {
-                    s.panes[pid].active_tab = (((s.panes[pid].active_tab.to_i64() + delta) % n + n) % n).to_u64()
-                    clamp_caret(mut s)
+                    let cur = if graph_shown(s) { notes } else { s.panes[pid].active_tab.to_i64() }
+                    let to = ((cur + delta) % n + n) % n
+                    if to == notes {
+                        show_graph_tab(mut s, mut cmds)
+                    } else {
+                        hide_graph(mut s)
+                        s.panes[pid].active_tab = to.to_u64()
+                        clamp_caret(mut s)
+                    }
                 }
             }
         }
@@ -490,9 +507,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             let pid = if pane == 999 || pane >= s.panes.len() { active_pane_id(s) } else { pane }
             close_pane_at(mut s, pid)
         }
-        Msg.ResizeSplit { node_idx, delta } => {
-            resize_split_node(mut s, node_idx, delta)
-        }
+        Msg.ResizeSplit { node_idx, moved, start } => { resize_split_node(mut s, node_idx, moved, start) }
         Msg.ToggleFolder { folder } => {
             if s.expanded.contains(folder) {
                 let _ = s.expanded.remove(folder)
@@ -690,8 +705,8 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
                 clamp_caret(mut s)
             } else if s.show_help {
                 s.show_help = false
-            } else if s.show_graph {
-                s.show_graph = false
+            } else if graph_shown(s) {
+                hide_graph(mut s)
             } else if !s.query.is_empty() {
                 s.query = ""
                 s.sidebar_row = 0
@@ -730,6 +745,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
         }
         Msg.JumpTitle { title } => {
             if find_note_by_title(s.vault.notes.view_of(), title) is .Some(idx) {
+                hide_graph(mut s)
                 let pid = active_pane_id(s)
                 if pid < s.panes.len() { open_note_in_pane(mut s.panes[pid], idx, true) }
                 clamp_caret(mut s)
@@ -747,10 +763,12 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             s.status = "colorscheme: ${theme_display_name(s.theme)}"
         }
         Msg.SetViewMode { mode } => {
+            hide_graph(mut s)
             let pid = active_pane_id(s)
             if pid < s.panes.len() { s.panes[pid].view_mode = mode }
         }
         Msg.CycleViewMode => {
+            hide_graph(mut s)
             let pid = active_pane_id(s)
             if pid < s.panes.len() {
                 s.panes[pid].view_mode = match s.panes[pid].view_mode {
@@ -782,16 +800,15 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             open_path_external(s.keys.path)
             s.status = "opened ${s.keys.path}"
         }
+        Msg.CheckUpdates => { Updates.check() }
         Msg.ToggleGraph => {
-            s.show_help = false
-            s.show_graph = !s.show_graph
-            if s.show_graph {
-                s.graph = compute_graph(s.vault.notes.view_of(), s.graph.show_orphans, palette(s.theme))
-            }
+            if s.show_graph { close_graph(mut s) } else { show_graph_tab(mut s, mut cmds) }
         }
+        Msg.ShowGraph => { show_graph_tab(mut s, mut cmds) }
+        Msg.CloseGraph => { close_graph(mut s) }
         Msg.ToggleGraphOrphans => {
             let next_o = !s.graph.show_orphans
-            s.graph = compute_graph(s.vault.notes.view_of(), next_o, palette(s.theme))
+            refresh_graph(mut s, next_o)
         }
         Msg.GraphZoom { factor } => {
             let nz = s.graph.zoom * factor
@@ -802,14 +819,16 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             s.graph.pan_x = 0.0
             s.graph.pan_y = 0.0
         }
-        Msg.GraphPan { dx, dy } => {
-            s.graph.pan_x = s.graph.pan_x + dx
-            s.graph.pan_y = s.graph.pan_y + dy
+        Msg.GraphPan { dx, dy, start } => {
+            if start { s.drag_base = (s.graph.pan_x, s.graph.pan_y) }
+            s.graph.pan_x = s.drag_base.0 + dx
+            s.graph.pan_y = s.drag_base.1 + dy
         }
         Msg.OpenFromGraph { idx } => {
+            if idx >= s.vault.notes.len() { return }
             let pid = active_pane_id(s)
             if pid < s.panes.len() { open_note_in_pane(mut s.panes[pid], idx, true) }
-            s.show_graph = false
+            hide_graph(mut s)
             s.focus = .Editor
             s.editor_line = 0
             clamp_caret(mut s)
@@ -847,7 +866,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
         }
         Msg.TrashNote => { trash_active_note(mut s, false) }
         Msg.JumpHeading { line_idx } => {
-            s.show_graph = false
+            hide_graph(mut s)
             s.focus = .Editor
             s.editor_line = line_idx
             s.editor_col = 0
@@ -861,7 +880,8 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             s.keys = load_key_config(s.home)
             s.theme = s.keys.theme.clone()
             if s.show_graph {
-                s.graph = compute_graph(s.vault.notes.view_of(), s.graph.show_orphans, palette(s.theme))
+                let orphans = s.graph.show_orphans
+                refresh_graph(mut s, orphans)
             }
             let ms = (std.perf.now_ns() - rt0) / 1000000
             s.status = "reloaded ${s.vault.notes.len()} notes + config in ${ms}ms"
