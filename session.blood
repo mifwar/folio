@@ -1,0 +1,196 @@
+namespace folio
+
+// What was open when folio last quit, so the next launch picks up there. Notes are kept by path:
+// their numbers change whenever a file is added or removed.
+// ponytail: one session, for the last folder used. Key the file by folder if several are in rotation.
+
+@derive(std.Json)
+priv struct Session {
+    vault: str
+    sidebar: bool
+    inspector: bool
+    links_right: bool
+    expanded: Vec<str>
+    active: u64
+    panes: Vec<SavedPane>
+    /// The split tree from its root, every branch before its children.
+    nodes: Vec<SavedNode>
+}
+
+@derive(std.Json)
+priv struct SavedPane {
+    tabs: Vec<str>
+    active_tab: u64
+    /// 0 preview, 1 split, 2 edit.
+    view: u64
+    right: bool
+    top: f64
+    line: u64
+    col: u64
+}
+
+@derive(std.Json)
+priv struct SavedNode {
+    /// 0 a pane, 1 side by side, 2 stacked.
+    kind: u64
+    pane: u64
+    ratio: f64
+    first: u64
+    second: u64
+}
+
+priv fn session_file(home: str) -> str { "$home/.config/folio/session.json" }
+
+pub fn save_session(s: App) needs { std.sys.Fs } {
+    let out = Session {
+        vault: s.vault.root.clone(), sidebar: s.show_sidebar, inspector: s.show_inspector, links_right: s.links_right,
+        expanded: [], active: 0, panes: [], nodes: [],
+    }
+    for f in s.expanded.items_view() { out.expanded.push(f.clone()) }
+    // Closed panes stay in `s.panes` and `s.split_nodes`; walking from the root leaves them behind.
+    let order: Vec<u64> = [s.split_root]
+    let at: u64 = 0
+    while at < order.len() {
+        match s.split_nodes[order[at]] {
+            .Leaf { pane_id } => {
+                let p = s.panes[pane_id]
+                let live = pane_id == s.active_pane
+                if live { out.active = out.panes.len() }
+                let tabs: Vec<str> = []
+                for t in p.tabs { tabs.push(s.vault.notes[t].rel_path.clone()) }
+                out.nodes.push(SavedNode { kind: 0, pane: out.panes.len(), ratio: 0.0, first: 0, second: 0 })
+                out.panes.push(SavedPane {
+                    tabs: move tabs, active_tab: p.active_tab,
+                    view: match p.view_mode { .Preview => 0, .Split => 1, .Edit => 2 },
+                    right: p.right, top: p.top.to_f64(),
+                    line: if live { s.editor_line } else { p.line }, col: if live { s.editor_col } else { p.col },
+                })
+            }
+            .Branch { dir, ratio, first, second } => {
+                out.nodes.push(SavedNode {
+                    kind: if dir == .Horizontal { 1 } else { 2 }, pane: 0, ratio: ratio.to_f64(),
+                    first: order.len(), second: order.len() + 1,
+                })
+                order.push(first)
+                order.push(second)
+            }
+        }
+        at += 1
+    }
+    // Quitting goes ahead without it: the next launch just opens at Home.
+    let _ = try { std.sys.write_text(session_file(s.home), std.json.encode(out))? }
+}
+
+/// Reopens the last session. Left at Home when there is none, it is for another folder, or the file is damaged.
+pub fn restore_session(mut s: App) needs { std.sys.Fs } {
+    let .Text { text } = read_disk(session_file(s.home)) else { return }
+    let got: Option<Session> = try {
+        .Some(std.json.decode<Session>(text)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    let .Some(old) = got else { return }
+    if old.vault != s.vault.root || old.active >= old.panes.len() || old.nodes.len() == 0 { return }
+
+    let nodes: Vec<SplitNode> = []
+    for i in 0..old.nodes.len() {
+        let n = old.nodes[i]
+        if n.kind == 0 {
+            if n.pane >= old.panes.len() { return }
+            nodes.push(SplitNode.Leaf { pane_id: n.pane })
+        } else {
+            // Children come later in the list, so a damaged file cannot make a loop.
+            if n.first <= i || n.second <= i || n.first >= old.nodes.len() || n.second >= old.nodes.len() { return }
+            nodes.push(SplitNode.Branch {
+                dir: if n.kind == 1 { .Horizontal } else { .Vertical },
+                ratio: std.num.clamp(n.ratio, 0.18, 0.82).to_f32(), first: n.first, second: n.second,
+            })
+        }
+    }
+
+    let by_path: Map<str, u64> = Map.new()
+    for i in 0..s.vault.notes.len() { by_path.insert(s.vault.notes[i].rel_path.clone(), i) }
+    let home = active_note_idx(s)
+    let panes: Vec<EditorPane> = []
+    for p in old.panes {
+        let tabs: Vec<u64> = []
+        let front: Option<u64> = .None
+        for i in 0..p.tabs.len() {
+            let .Some(ni) = by_path.get_cloned(p.tabs[i]) else { continue }
+            if i == p.active_tab { front = .Some(tabs.len()) }
+            tabs.push(ni)
+        }
+        if tabs.len() == 0 { tabs.push(home) }
+        let mode: ViewMode = if p.view == 1 { .Split } else if p.view == 2 { .Edit } else { .Preview }
+        let ni = tabs[front ?? 0]
+        let np = new_pane(ni, mode, s.vault.notes[ni].body)
+        np.tabs = move tabs
+        // The note in front was deleted: its place means nothing in the one shown instead.
+        if front is .Some(f) {
+            np.active_tab = f
+            np.right = p.right
+            np.top = p.top.to_f32()
+            np.line = p.line
+            np.col = p.col
+        }
+        panes.push(move np)
+    }
+
+    s.panes = move panes
+    s.split_nodes = move nodes
+    s.split_root = 0
+    s.active_pane = old.active
+    s.editor_line = s.panes[old.active].line
+    s.editor_col = s.panes[old.active].col
+    clamp_caret(mut s)
+    let ni = active_note_idx(s)
+    s.recent = [ni]
+    s.history = [ni]
+    s.show_sidebar = old.sidebar
+    s.show_inspector = old.inspector
+    s.links_right = old.links_right
+    for f in old.expanded { let _ = s.expanded.insert(f.clone()) }
+}
+
+priv fn fresh_app() -> App needs { std.sys.Fs, std.tasks.Tasks } {
+    new_app(load_vault("/v"), "/h", load_key_config("/h"), [], "")
+}
+
+test "a session comes back after quitting, without closed panes or deleted notes" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/v")?
+        for n in ["A", "B", "C", "Home"] { std.sys.write_text("/v/$n.md", "one\ntwo\nthree")? }
+        let s = fresh_app()
+        restore_session(mut s)
+        assert(s.vault.notes[active_note_idx(s)].title == "Home")
+
+        // Left: Home, A. Right: Home, B, C with B in front. A third pane was closed.
+        open_note_in_pane(mut s.panes[0], 0, true)
+        split_pane_at(mut s, 0, .Vertical)
+        close_pane_at(mut s, 1)
+        split_pane_at(mut s, 0, .Horizontal)
+        s.panes[2].tabs = [3, 1, 2]
+        s.panes[2].active_tab = 1
+        s.panes[2].view_mode = .Edit
+        s.panes[2].top = 12.5
+        s.editor_line = 2
+        s.editor_col = 1
+        s.show_inspector = false
+        let _ = s.expanded.insert("x \"y\"")
+        save_session(s)
+
+        std.sys.Fs.remove("/v/A.md")?
+        let t = fresh_app()
+        restore_session(mut t)
+        assert(live_pane_ids(t).len() == 2 && t.panes.len() == 2 && t.active_pane == 1)
+        assert(t.vault.notes[active_note_idx(t)].title == "B" && t.panes[1].tabs.len() == 3)
+        assert(t.panes[1].view_mode == .Edit && t.panes[1].top == 12.5 && t.editor_line == 2 && t.editor_col == 1)
+        assert(t.panes[0].tabs.len() == 1 && t.vault.notes[pane_note_idx(t.panes[0])].title == "Home")
+        assert(!t.show_inspector && t.show_sidebar && t.expanded.contains("x \"y\""))
+
+        std.sys.write_text(session_file("/h"), "{\"vault\":")?
+        let u = fresh_app()
+        restore_session(mut u)
+        assert(u.panes.len() == 1 && u.vault.notes[active_note_idx(u)].title == "Home")
+    }
+}

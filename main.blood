@@ -33,7 +33,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
 
         if vault.notes.len() == 0 { vault.notes.push(welcome_note(vault_root, keys.path)) }
         let bookmarks = load_bookmarks(vault.root)
-        let app = new_app(move vault, move home, move keys, move bookmarks, "indexed in ${elapsed_ms}ms")
+        let app = new_app(move vault, move home, move keys, move bookmarks, "")
+        restore_session(mut app)
 
         provide { ui.WindowHost, Updates, Pictures, Motion } {
             // `ui.app.run` exits without a word when the window closes; asking lets Quit save first.
@@ -85,6 +86,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                     }
                     // Anything else done in between takes back the first ⇧⌘⌫.
                     if !(msg is .TrashNote) { s.trash_ask = "" }
+                    // Whatever was chosen, the menu is done.
+                    if !(msg is .ToggleMenu) { s.menu_open = false }
                     if hits_hidden_note(s, msg) { return }
                     if act_on_selection(mut s, msg, mut cmds) { return }
                     let is_ed = msg is .Ed { .. }
@@ -148,6 +151,9 @@ pub fn new_app(move vault: Vault, move home: str, move keys: KeyConfig, move boo
         drag: .None,
         grab: .None,
         grab_link: "",
+        grab_cmd: false,
+        links_right: false,
+        menu_open: false,
         press_normal: false,
         link_on: false,
         link_sel: 0,
@@ -492,6 +498,9 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             } else if pid < s.panes.len() {
                 if s.panes[pid].tabs.len() <= 1 && live_pane_ids(s).len() > 1 {
                     close_pane_at(mut s, pid)
+                } else if tab_idx == 999 && s.panes[pid].tabs.len() <= 1 {
+                    // ⌘W with nothing left to close but the window, like `:q`.
+                    quit_app(mut s, mut cmds)
                 } else {
                     let ti = if tab_idx == 999 { s.panes[pid].active_tab } else { tab_idx }
                     close_tab_in_pane(mut s.panes[pid], ti)
@@ -664,14 +673,14 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
                 let bl_count = note.backlinks.len()
                 if s.insp_sel < bl_count {
                     let target_idx = note.backlinks[s.insp_sel]
-                    push_history(mut s, target_idx)
+                    if s.links_right { open_at_right(mut s, target_idx) } else { push_history(mut s, target_idx) }
                     s.focus = .Editor
                 } else {
                     let li = s.insp_sel - bl_count
                     if li < note.links.len() {
                         let target = note.links.get_cloned(li) ?? ""
                         if find_note_by_title(s.vault.notes.view_of(), target) is .Some(idx) {
-                            push_history(mut s, idx)
+                            if s.links_right { open_at_right(mut s, idx) } else { push_history(mut s, idx) }
                             s.focus = .Editor
                             s.status = "jumped to [[$target]]"
                         }
@@ -773,6 +782,27 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
                 s.status = "not found: [[$title]]"
             }
         }
+        Msg.OpenLink { title, flip } => {
+            if s.links_right == flip {
+                cmds.send(Msg.JumpTitle { title: move title })
+                return
+            }
+            if find_note_by_title(s.vault.notes.view_of(), title) is .Some(idx) {
+                leave_insert(mut s, mut cmds)
+                open_at_right(mut s, idx)
+                s.status = "opened [[$title]] at the right"
+            } else {
+                s.status = "not found: [[$title]]"
+            }
+        }
+        Msg.OpenBacklink { idx } => {
+            if s.links_right { open_at_right(mut s, idx) } else { cmds.send(Msg.SelectNote { idx: idx }) }
+        }
+        Msg.ToggleLinksRight => {
+            s.links_right = !s.links_right
+            s.status = if s.links_right { "links open at the right, ⌘-click opens here" } else { "links open here, ⌘-click opens at the right" }
+        }
+        Msg.ToggleMenu => { s.menu_open = !s.menu_open }
         Msg.ToggleVim => {
             s.vim_mode = !s.vim_mode
             s.status = if s.vim_mode { "vim mode enabled" } else { "vim mode disabled" }

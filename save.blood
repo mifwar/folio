@@ -40,10 +40,13 @@ pub fn write_note(mut n: Note, force: bool) -> SaveResult needs { std.sys.Fs } {
         if !known { return .Conflict }
     }
     let ok = try {
+        // A new note may be the first one in its folder.
+        std.sys.Fs.make_dir_all(std.path.parent(n.abs_path)?)?
         std.sys.write_text(n.abs_path, n.body)?
         true
     } catch {
         std.sys.IoError { .. } => false
+        std.NotFound { .. } => false
     }
     if !ok { return .Failed }
     n.disk = .Some(n.body.clone())
@@ -88,15 +91,16 @@ pub fn has_autosave_work(s: App) -> bool {
     s.dirty_notes.len() > s.conflicts.len()
 }
 
-/// Quits, letting a waiting update install itself once folio is gone.
-pub fn leave(mut cmds: ui.Cmds<Msg>) needs { Updates } {
+/// Quits, remembering what is open and letting a waiting update install itself once folio is gone.
+pub fn leave(s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, Updates } {
+    save_session(s)
     Updates.after_quit()
     cmds.quit()
 }
 
 pub fn quit_app(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, Updates } {
     if save_all(mut s) {
-        leave(mut cmds)
+        leave(s, mut cmds)
     } else { s.status = "not quitting: ${s.status}  ·  :q! discard" }
 }
 
@@ -180,5 +184,10 @@ test "saving never overwrites a file that changed elsewhere" {
         let clash = test_note("/v/b.md", "other", .None)
         assert(write_note(mut clash, false) == .Conflict)
         assert(std.sys.Fs.read_text("/v/b.md")? == "new")
+
+        // The first note in a folder that does not exist yet.
+        let first = test_note("/v/00 Quick Notes/c.md", "quick", .None)
+        assert(write_note(mut first, false) == .Saved)
+        assert(std.sys.Fs.read_text("/v/00 Quick Notes/c.md")? == "quick")
     }
 }
