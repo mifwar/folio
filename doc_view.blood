@@ -380,7 +380,7 @@ pub fn draw_doc(
                 let hit = hit_row(lines[li], lay, cell, r, x - cell.to_f32() * lay.cell_w, m)
                 if hit.link is .Some(l) {
                     if hit.on_text && (!shown_active || e.mods.cmd) {
-                        return .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Grab { line: li, col: hit.col, target: "${lines[li][l.la..l.lb]}", x: e.x, y: e.y } })
+                        return .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Grab { line: li, col: hit.col, target: "${lines[li][l.la..l.lb]}", cmd: e.mods.cmd, x: e.x, y: e.y } })
                     }
                 }
                 if clicks == 2u32 { return .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Word { line: li, col: hit.col } }) }

@@ -78,6 +78,10 @@ void folio_updates_init(void) {
     item.target = target;
     [menu insertItem:item atIndex:0];
     [menu insertItem:NSMenuItem.separatorItem atIndex:1];
+    // Window > Close would take Cmd-W and quit; Folio closes the tab or pane with it. The red button still closes.
+    for (NSMenuItem *top in NSApp.mainMenu.itemArray)
+        for (NSMenuItem *it in top.submenu.itemArray)
+            if (it.action == @selector(performClose:)) it.keyEquivalent = @"";
     start(nil, nil);
     [NSTimer scheduledTimerWithTimeInterval:4 * 3600 repeats:YES block:^(NSTimer *t) { start(nil, nil); }];
 }

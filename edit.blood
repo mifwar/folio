@@ -33,7 +33,7 @@ pub enum EdAct {
     Press { line: u64, col: u64, ext: bool, x: f32, y: f32 }
     Word { line: u64, col: u64 }
     /// Press on a link: opened on `Release`, or the start of a selection if the mouse moves.
-    Grab { line: u64, col: u64, target: str, x: f32, y: f32 }
+    Grab { line: u64, col: u64, target: str, cmd: bool, x: f32, y: f32 }
     Release
     Drop
     /// Images were dropped on this line.
@@ -304,7 +304,7 @@ priv fn follow_link(mut s: App, target: str, mut cmds: ui.Cmds<Msg>) needs { std
     // `[[note#heading]]` opens the note; the heading part is not a title.
     let cut: u64 = 0
     while cut < target.len() && target.byte(cut) != '#' { cut += 1 }
-    cmds.send(Msg.JumpTitle { title: "${target[0..cut]}" })
+    cmds.send(Msg.OpenLink { title: "${target[0..cut]}", flip: s.grab_cmd })
 }
 
 /// NORMAL mode with text selected behaves like Vim's VISUAL: d/x, y, c, p and Escape act on it.
@@ -366,7 +366,8 @@ pub fn apply_ed(mut s: App, pane: u64, right: bool, top: f32, move act: EdAct, m
             s.press_normal = s.vim_mode && !s.vim_insert
             if !s.press_normal { type_here(mut s, mut cmds) }
         }
-        .Grab { line, col, target, x, y } => {
+        .Grab { line, col, target, cmd, x, y } => {
+            s.grab_cmd = cmd
             s.sel = .None
             s.drag = .Some((x, y))
             s.grab = .Some((line, col))

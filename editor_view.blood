@@ -30,6 +30,7 @@ priv fn sf_symbol_name(name: str) -> str {
     if name == "network" { return "point.3.connected.trianglepath.dotted" }
     if name == "collapse" { return "rectangle.compress.vertical" }
     if name == "outline" { return "list.bullet.indent" }
+    if name == "more" { return "ellipsis" }
     "doc.text"
 }
 
@@ -60,22 +61,65 @@ priv fn ph_icon_btn(
     }
 }
 
-priv fn ph_chip_btn(
-    mut v: ui.View<Msg>,
-    home: str,
-    key: str,
-    name: str,
-    label: str,
-    pt: f32,
-    icon_color: ui.Color,
-    box_style: ui.StyleId,
-    txt_style: ui.StyleId,
-    move msg: Msg,
-) {
-    v.row(key, ui.Box { w: .Hug, gap: 5.0, align: .Center, style: box_style }) { mut v =>
-        v.on_click(move msg)
-        ph_icon(mut v, home, "${key}_ic", name, pt, icon_color)
-        v.text("${key}_t", label, txt_style)
+/// A pane's tabs, on whatever `back` they are drawn over.
+priv fn draw_tabs(mut v: ui.View<Msg>, s: App, pane_id: u64, p: Palette, back: ui.Color) {
+    let pane = s.panes[pane_id]
+    let graph = s.show_graph && s.graph_pane == pane_id
+    let st_tab = v.style(ui.Style {
+        bg: .Some(back),
+        hover_bg: .Some(p.surface0),
+        radius: 6.0,
+        color: .Some(p.overlay),
+        hover_color: .Some(p.subtext),
+        pad: ui.Insets.xy(8.0, 4.0),
+        font: ui.Font.sized(12.0, 0),
+        animate: true,
+    })
+    let st_tab_sel = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        radius: 6.0,
+        color: .Some(p.text),
+        pad: ui.Insets.xy(9.0, 4.0),
+        font: ui.Font.sized(12.0, 1),
+        animate: true,
+    })
+    let st_close = v.style(ui.Style {
+        bg: .Some(back),
+        hover_bg: .Some(p.surface0),
+        radius: 4.0,
+        color: .Some(p.overlay),
+        pad: ui.Insets.xy(4.0, 2.0),
+        font: ui.Font.sized(11.0, 0),
+    })
+    let st_pane_act = v.style(ui.Style {
+        bg: .Some(back),
+        hover_bg: .Some(p.surface0),
+        radius: 5.0,
+        pad: ui.Insets.xy(5.0, 4.0),
+        animate: true,
+    })
+    v.row("tabbar_l_$pane_id", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        let max_tabs = if pane.tabs.len() > 6 { 6u64 } else { pane.tabs.len() }
+        for ti in 0..max_tabs {
+            let t_ni = pane.tabs[ti]
+            let .Some(tnote) = s.vault.notes.get_view(t_ni) else { continue }
+            let is_act = ti == pane.active_tab && !graph
+            let dirty_mark = if s.dirty_notes.contains(t_ni) { "● " } else { "" }
+            let t_lbl = "$dirty_mark${truncate_crumb(tnote.title, 18)}"
+            v.row("tb_${pane_id}_$ti", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                v.button_styled("tab_${pane_id}_$ti", t_lbl, if is_act { st_tab_sel } else { st_tab }, Msg.SelectTab { pane: pane_id, tab_idx: ti })
+                if pane.tabs.len() > 1 {
+                    v.button_styled("tabx_${pane_id}_$ti", "×", st_close, Msg.CloseTab { pane: pane_id, tab_idx: ti })
+                }
+            }
+        }
+        if s.graph_tab && s.graph_pane == pane_id {
+            v.row("tb_graph", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                v.button_styled("tab_graph", "Graph", if graph { st_tab_sel } else { st_tab }, Msg.ShowGraph)
+                v.button_styled("tabx_graph", "×", st_close, Msg.CloseGraph)
+            }
+        }
+        ph_icon_btn(mut v, s.home, "tab_new_$pane_id", "plus", 12.0, p.overlay, st_pane_act, Msg.NewBlankNote { pane: pane_id })
     }
 }
 
@@ -93,146 +137,48 @@ priv fn draw_editor_pane(
 ) {
     let st_pane = v.style(ui.Style {
         bg: .Some(p.base),
-        border: .Some(if focused { p.surface1 } else { p.surface0 }),
+        border: .Some(if can_close && focused { p.surface1 } else { p.base }),
         border_w: 1.0,
         pad: ui.Insets.xy(28.0, 12.0),
         animate: true,
     })
-    let st_tab = v.style(ui.Style {
-        bg: .Some(p.base),
-        hover_bg: .Some(p.mantle),
-        radius: 6.0,
-        color: .Some(p.overlay),
-        hover_color: .Some(p.subtext),
-        pad: ui.Insets.xy(8.0, 4.0),
-        font: ui.Font.sized(12.0, 0),
-        animate: true,
-    })
-    let st_tab_sel = v.style(ui.Style {
-        bg: .Some(p.surface0),
-        radius: 6.0,
-        color: .Some(p.text),
-        pad: ui.Insets.xy(9.0, 4.0),
-        font: ui.Font.sized(12.0, 1),
-        animate: true,
-    })
-    let st_close = v.style(ui.Style {
-        bg: .Some(p.base),
-        hover_bg: .Some(p.surface0),
-        radius: 4.0,
-        color: .Some(p.overlay),
-        pad: ui.Insets.xy(4.0, 2.0),
-        font: ui.Font.sized(11.0, 0),
-    })
     let st_title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(24.0, 1), fade_enter: true })
     let st_meta = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.5, 0) })
     let st_hr = v.style(ui.Style { bg: .Some(p.surface0) })
-    let st_pill_meta = v.style(ui.Style {
-        color: .Some(p.overlay),
-        font: ui.Font.sized(11.5, 0),
-    })
-    let st_pill_tag = v.style(ui.Style {
-        bg: .Some(p.base),
-        hover_bg: .Some(p.surface0),
-        radius: 5.0,
-        color: .Some(p.lavender),
-        pad: ui.Insets.xy(6.0, 2.0),
-        font: ui.Font.sized(11.5, 0),
-        animate: true,
-    })
-    let st_save_btn = v.style(ui.Style {
-        bg: .Some(p.surface0),
-        hover_bg: .Some(p.surface1),
-        radius: 6.0,
-        color: .Some(p.text),
-        pad: ui.Insets.xy(9.0, 4.0),
-        font: ui.Font.sized(11.5, 1),
-        animate: true,
-    })
-    let st_status = v.style(ui.Style { color: .Some(p.yellow), font: ui.Font.sized(11.5, 0) })
     let ni = pane_note_idx(pane)
-    let st_pane_act = v.style(ui.Style {
-        bg: .Some(p.base),
-        hover_bg: .Some(p.surface0),
-        radius: 5.0,
-        pad: ui.Insets.xy(5.0, 4.0),
-        animate: true,
-    })
-
+    let st_pane_act = v.style(ui.Style { bg: .Some(p.base), hover_bg: .Some(p.surface0), radius: 5.0, pad: ui.Insets.xy(5.0, 4.0), animate: true })
     let graph = s.show_graph && s.graph_pane == pane_id
     // Pane padding (56 x 24).
     let dw = w - 56.0
 
     v.col("pane_$pane_id", ui.Box { w: .Fill, h: .Fill, gap: 8.0, style: st_pane }) { mut v =>
-        // TAB BAR + REX-STYLE PER-PANE SPLIT/CLOSE CONTROLS
-        v.row("tabbar_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
-            v.row("tabbar_l_$pane_id", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                let max_tabs = if pane.tabs.len() > 6 { 6u64 } else { pane.tabs.len() }
-                for ti in 0..max_tabs {
-                    let t_ni = pane.tabs[ti]
-                    let .Some(tnote) = s.vault.notes.get_view(t_ni) else { continue }
-                    let is_act = ti == pane.active_tab && !graph
-                    let dirty_mark = if s.dirty_notes.contains(t_ni) { "● " } else { "" }
-                    let t_lbl = "$dirty_mark${truncate_crumb(tnote.title, 18)}"
-                    v.row("tb_${pane_id}_$ti", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
-                        v.button_styled("tab_${pane_id}_$ti", t_lbl, if is_act { st_tab_sel } else { st_tab }, Msg.SelectTab { pane: pane_id, tab_idx: ti })
-                        if pane.tabs.len() > 1 {
-                            v.button_styled("tabx_${pane_id}_$ti", "×", st_close, Msg.CloseTab { pane: pane_id, tab_idx: ti })
-                        }
-                    }
-                }
-                if s.graph_tab && s.graph_pane == pane_id {
-                    v.row("tb_graph", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
-                        v.button_styled("tab_graph", "Graph", if graph { st_tab_sel } else { st_tab }, Msg.ShowGraph)
-                        v.button_styled("tabx_graph", "×", st_close, Msg.CloseGraph)
-                    }
-                }
-                ph_icon_btn(mut v, s.home, "tab_new_$pane_id", "plus", 12.0, p.overlay, st_pane_act, Msg.NewBlankNote { pane: pane_id })
-            }
-            v.row("tabbar_r_$pane_id", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
-                if !focused && can_close {
-                    v.button_styled("focus_$pane_id", "Focus", st_close, Msg.FocusEditorPane { pane: pane_id })
-                }
-                ph_icon_btn(mut v, s.home, "sph_$pane_id", "split-horizontal", 12.5, p.overlay, st_pane_act, Msg.SplitPane { pane: pane_id, dir: .Horizontal })
-                ph_icon_btn(mut v, s.home, "spv_$pane_id", "split-vertical", 12.5, p.overlay, st_pane_act, Msg.SplitPane { pane: pane_id, dir: .Vertical })
-                if can_close {
-                    ph_icon_btn(mut v, s.home, "clsp_$pane_id", "xmark", 11.5, p.overlay, st_pane_act, Msg.ClosePane { pane: pane_id })
-                }
+        // A lone pane has its tabs on the title bar.
+        if can_close {
+            v.row("tabbar_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
+                draw_tabs(mut v, s, pane_id, p, p.base)
+                ph_icon_btn(mut v, s.home, "clsp_$pane_id", "xmark", 11.5, p.overlay, st_pane_act, Msg.ClosePane { pane: pane_id })
             }
         }
-        v.rect("tab_hr_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
+        // Pane padding, and the tab row with its gap.
+        let room = h - 24.0 - (if can_close { 36.0 } else { 0.0 })
 
         if graph {
-            // Two fixed rows and gaps above.
-            draw_graph_view(mut v, s, p, dw, h - 69.0)
+            draw_graph_view(mut v, s, p, dw, room)
         } else if ni < s.vault.notes.len() {
             let .Some(note) = s.vault.notes.get_view(ni) else { return }
-            let words = count_words(note.body)
-            let mins = if words < 200 { 1u64 } else { (words + 199) / 200 }
-            let hits = count_query_matches(note.body, s.query)
-            let is_dirty = s.dirty_notes.contains(ni)
-
-            v.row("hdr_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
-                v.text("title_${pane_id}_$ni", note.title, st_title)
-                if is_dirty {
-                    v.button_styled("save_$pane_id", if s.conflicts.contains(ni) { "Changed outside folio · :w! / :e!" } else { "Save · ⌘S" }, st_save_btn, Msg.SaveNote)
+            // A note that opens with its own heading already shows its name.
+            let top_line = split_lines_exact(note.body)[body_start(note.body)]
+            let titled = line_prefix(top_line).kind == .H1
+            if !titled {
+                let doc_w = dw - 16.0
+                v.row("hdr_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 0.0, align: .Center }) { mut v =>
+                    // In line with the text below, which is a centred column in Preview.
+                    if pane.view_mode == .Preview && doc_w > 740.0 { v.spacer("hdr_x", .Fixed { pt: (doc_w - 740.0) * 0.5 }, .Fixed { pt: 1.0 }) }
+                    v.text("title_${pane_id}_$ni", note.title, st_title)
                 }
             }
-            v.row("meta_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, gap: 8.0, align: .Center }) { mut v =>
-                v.text("mpw_$pane_id", "${note.folder}  ·  $words words  ·  ${mins}m read", st_pill_meta)
-                let max_t = if note.tags.len() > 5 { 5u64 } else { note.tags.len() }
-                for ti in 0..max_t {
-                    let .Some(tg) = note.tags.get_view(ti) else { continue }
-                    v.button_styled("htg_${pane_id}_$ti", tg, st_pill_tag, Msg.SetQuery { text: tg.to_owned() })
-                }
-                if hits > 0 {
-                    v.text("mph_$pane_id", "$hits matches", st_status)
-                }
-            }
-            v.rect("hr_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
-
-            // Pane padding, the five fixed rows above and the 8pt gaps between them.
-            let dh = if h > 260.0 { h - 148.0 } else { 112.0 }
+            let left = room - (if titled { 0.0 } else { 44.0 })
+            let dh = if left > 112.0 { left } else { 112.0 }
             let split = pane.view_mode == .Split
             let ew = if split { (dw - 17.0) * 0.5 } else { dw }
             v.row("edrow_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: dh }, gap: 8.0 }) { mut v =>

@@ -131,7 +131,7 @@ pub fn handle_ex_command(
     } else if raw_cmd == "e!" {
         load_theirs(mut s)
     } else if raw_cmd == "q!" {
-        leave(mut cmds)
+        leave(s, mut cmds)
     } else if raw_cmd == "q" {
         let pid = active_pane_id(s)
         let p_tabs = if pid < s.panes.len() { s.panes[pid].tabs.len() } else { 0 }

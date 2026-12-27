@@ -106,6 +106,42 @@ pub fn split_pane_at(mut s: App, target_pane: u64, dir: SplitDir) {
     s.status = if dir == .Horizontal { "split pane right" } else { "split pane down" }
 }
 
+/// Opens a note in the pane at the right of the active one, splitting when there is only one. From the last
+/// pane the open note moves one to the left first, so the two on screen are where you came from and where you went.
+pub fn open_at_right(mut s: App, idx: u64) {
+    let from = active_pane_id(s)
+    let ni = active_note_idx(s)
+    if idx >= s.vault.notes.len() || idx == ni { return }
+    let live = live_pane_ids(s)
+    if live.len() <= 1 {
+        split_pane_at(mut s, from, .Horizontal)
+        s.panes[s.active_pane].tabs = [idx]
+    } else {
+        let k: u64 = 0
+        while k + 1 < live.len() && live[k] != from { k += 1 }
+        let to = from
+        if k + 1 < live.len() {
+            to = live[k + 1]
+        } else {
+            let left = live[k - 1]
+            open_note_in_pane(mut s.panes[left], ni, true)
+            s.panes[left].line = s.editor_line
+            s.panes[left].col = s.editor_col
+            s.panes[left].top = s.panes[from].top
+            s.panes[left].follow = false
+        }
+        open_note_in_pane(mut s.panes[to], idx, true)
+        activate_pane(mut s, to)
+    }
+    hide_graph(mut s)
+    let at = active_pane_id(s)
+    s.panes[at].top = 0.0
+    s.editor_line = body_start(s.vault.notes[idx].body)
+    s.editor_col = 0
+    s.focus = .Editor
+    s.vim_insert = false
+}
+
 pub fn close_pane_at(mut s: App, target_pane: u64) {
     let live = live_pane_ids(s)
     if live.len() <= 1 { return }
@@ -229,4 +265,28 @@ test "n-pane split tree collect and resize" {
     assert(out[0] == 0)
     assert(out[1] == 1)
     assert(out[2] == 2)
+}
+
+priv fn shown_in(s: App, pane: u64) -> str { s.vault.notes[pane_note_idx(s.panes[pane])].title.clone() }
+
+test "links open at the right, and the trail moves left from the last pane" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/v")?
+        for n in ["A", "B", "C", "Home"] { std.sys.write_text("/v/$n.md", n)? }
+        let s = fresh_app()
+        open_at_right(mut s, 3)
+        assert(live_pane_ids(s).len() == 1)
+        open_at_right(mut s, 0)
+        assert(live_pane_ids(s).len() == 2 && s.active_pane == 1 && shown_in(s, 0) == "Home" && shown_in(s, 1) == "A")
+        open_at_right(mut s, 1)
+        assert(live_pane_ids(s).len() == 2 && s.active_pane == 1 && shown_in(s, 0) == "A" && shown_in(s, 1) == "B")
+        activate_pane(mut s, 0)
+        open_at_right(mut s, 2)
+        assert(s.active_pane == 1 && shown_in(s, 0) == "A" && shown_in(s, 1) == "C")
+        // A graph over that pane does not cover the note.
+        s.show_graph = true
+        s.graph_pane = 1
+        open_at_right(mut s, 0)
+        assert(!s.show_graph && shown_in(s, 1) == "A")
+    }
 }

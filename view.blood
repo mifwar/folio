@@ -133,8 +133,80 @@ priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cm
 fn draw(s: App, mut v: ui.View<Msg>) {
     v.stack("app", ui.Box.fill()) { mut v =>
         draw_shell(s, mut v)
+        draw_menu(mut v, s, palette(s.theme))
         draw_switcher(mut v, s, palette(s.theme))
     }
+}
+
+/// The `⋯` menu: everything used too rarely to keep on the title bar.
+priv fn draw_menu(mut v: ui.View<Msg>, s: App, p: Palette) {
+    if !s.menu_open { return }
+    let st_scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
+    let st_card = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(p.mantle), border: .Some(p.surface1), border_w: 1.0,
+        radius: 10.0, pad: ui.Insets.all(6.0), fade_enter: true,
+    })
+    v.stack("menu", ui.Box { w: .Fill, h: .Fill, style: st_scrim }) { mut v =>
+        v.rect("back", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(Msg.ToggleMenu)
+        v.decorative()
+        v.col("mid", ui.Box { w: .Fill, h: .Hug, align: .End }) { mut v =>
+            v.spacer("top", .Fixed { pt: 1.0 }, .Fixed { pt: 44.0 })
+            v.row("side", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.col("card", ui.Box { w: .Fixed { pt: 270.0 }, h: .Hug, gap: 0.0, style: st_card }) { mut v =>
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, Msg.ToggleMenu)
+                    menu_row(mut v, p, "Home", "⌘H", false, Msg.OpenHomepage)
+                    menu_row(mut v, p, "Today's note", "⌃⇧T", false, Msg.OpenDailyNote)
+                    menu_row(mut v, p, "Bookmarks", "⇧⌘B", s.show_bookmarks, Msg.ToggleBookmarks)
+                    menu_row(mut v, p, "Graph", "⇧⌘G", s.show_graph, Msg.ToggleGraph)
+                    menu_line(mut v, p, "l1")
+                    menu_row(mut v, p, "Split right", "⌘D", false, Msg.SplitPane { pane: 999, dir: .Horizontal })
+                    menu_row(mut v, p, "Split down", "⌃D", false, Msg.SplitPane { pane: 999, dir: .Vertical })
+                    menu_row(mut v, p, "Open links at the right", "", s.links_right, Msg.ToggleLinksRight)
+                    menu_line(mut v, p, "l2")
+                    menu_row(mut v, p, "Zen mode", "⌃Z", s.zoomed, Msg.ToggleZoom)
+                    menu_row(mut v, p, "Links panel", "⌘I", s.show_inspector, Msg.ToggleInspector)
+                    menu_row(mut v, p, "Close all folders", "", false, Msg.CollapseAllFolders)
+                    menu_line(mut v, p, "l3")
+                    menu_row(mut v, p, "Colours: ${theme_display_name(s.theme)}", "⇧⌘D", false, Msg.ToggleTheme)
+                    menu_row(mut v, p, "Vim keys", "⇧⌘V", s.vim_mode, Msg.ToggleVim)
+                    menu_row(mut v, p, "Keyboard shortcuts", "?", false, Msg.ToggleHelp)
+                }
+                v.spacer("edge", .Fixed { pt: 10.0 }, .Fixed { pt: 1.0 })
+            }
+        }
+    }
+}
+
+priv fn menu_line(mut v: ui.View<Msg>, p: Palette, key: str) {
+    let st = v.style(ui.Style { bg: .Some(p.surface0) })
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: 9.0 }, justify: .Center }) { mut v =>
+        v.rect("l", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
+    }
+}
+
+priv fn menu_row(mut v: ui.View<Msg>, p: Palette, label: str, keys: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(p.mantle), hover_bg: .Some(p.surface0), pressed_bg: .Some(p.surface1), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
+    let st_t = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(13.0, 0) })
+    let st_k = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(12.0, 0) })
+    v.row("m_$label", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.row("c", ui.Box { w: .Fixed { pt: 14.0 }, h: .Hug, align: .Center }) { mut v =>
+            if on { v.system_symbol("i", "checkmark", 13.0, 11.0, 1, .Color { color: p.lavender }) }
+        }
+        v.text_box("t", label, .Fill, .Hug, st_t)
+        v.text("k", keys, st_k)
+    }
+}
+
+/// "01 Project" reads as "Project": the number is only there to sort by.
+priv fn plain_folder(name: str) -> str {
+    if name.len() > 3 && name.byte(2) == ' ' && parse_line_num(name[0..2]) is .Some(_) { "${name[3..name.len()]}" } else { name.clone() }
+}
+
+test "folder numbers are hidden, other names are not" {
+    assert(plain_folder("01 Project") == "Project" && plain_folder("2026 trip") == "2026 trip" && plain_folder("01") == "01")
 }
 
 priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
@@ -146,17 +218,13 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
 
     let st_root = v.style(ui.Style { bg: .Some(p.base), animate: true })
     let st_topbar = v.style(ui.Style {
-        bg: .Some(p.crust),
-        border: .Some(p.surface0),
-        border_w: 1.0,
+        bg: .Some(p.mantle),
         pad: ui.Insets { left: 82.0, top: 6.0, right: 14.0, bottom: 6.0, specified: true },
         animate: true,
     })
     let st_statusbar = v.style(ui.Style {
-        bg: .Some(p.crust),
-        border: .Some(p.surface0),
-        border_w: 1.0,
-        pad: ui.Insets.xy(12.0, 4.0),
+        bg: .Some(p.base),
+        pad: ui.Insets.xy(16.0, 4.0),
         animate: true,
     })
 
@@ -165,21 +233,20 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
 
     let st_sidebar = v.style(ui.Style {
         bg: .Some(p.mantle),
-        border: .Some(if sb_focused { p.surface1 } else { p.surface0 }),
+        border: .Some(if sb_focused { p.surface1 } else { p.mantle }),
         border_w: 1.0,
         pad: ui.Insets.all(12.0),
         clip_children: true,
         animate: true,
     })
     let st_right = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        border: .Some(if in_focused { p.surface1 } else { p.surface0 }),
+        bg: .Some(p.base),
+        border: .Some(if in_focused { p.surface1 } else { p.base }),
         border_w: 1.0,
-        pad: ui.Insets.all(14.0),
+        pad: ui.Insets.xy(14.0, 20.0),
         clip_children: true,
         animate: true,
     })
-    let st_brand = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(13.5, 1) })
     let st_meta = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.5, 0) })
     let st_section = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(10.5, 1) })
     let st_title = v.style(ui.Style { color: .Some(p.lavender), font: ui.Font.sized(22.0, 1) })
@@ -222,42 +289,9 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
         font: ui.Font.sized(11.0, 1),
         animate: true,
     })
-    let st_pill_peach = v.style(ui.Style {
-        bg: .Some(p.peach),
-        radius: 5.0,
-        color: .Some(p.crust),
-        pad: ui.Insets.xy(7.0, 2.0),
-        font: ui.Font.sized(11.0, 1),
-        animate: true,
-    })
-    let st_pill_lav = v.style(ui.Style {
-        bg: .Some(p.lavender),
-        radius: 5.0,
-        color: .Some(p.crust),
-        pad: ui.Insets.xy(7.0, 2.0),
-        font: ui.Font.sized(11.0, 1),
-        animate: true,
-    })
-    let st_pill_meta = v.style(ui.Style {
-        bg: .Some(p.surface0),
-        radius: 5.0,
-        color: .Some(p.subtext),
-        pad: ui.Insets.xy(7.0, 2.0),
-        font: ui.Font.sized(11.0, 0),
-    })
-    let st_pill_tag = v.style(ui.Style {
-        bg: .Some(p.surface0),
-        hover_bg: .Some(p.mauve),
-        radius: 999.0,
-        color: .Some(p.mauve),
-        hover_color: .Some(p.crust),
-        pad: ui.Insets.xy(8.0, 2.5),
-        font: ui.Font.sized(11.0, 1),
-        animate: true,
-    })
     let st_link_btn = v.style(ui.Style {
-        bg: .Some(p.surface0),
-        hover_bg: .Some(p.surface1),
+        bg: .Some(p.base),
+        hover_bg: .Some(p.surface0),
         radius: 6.0,
         color: .Some(p.sapphire),
         pad: ui.Insets.xy(8.0, 4.0),
@@ -265,65 +299,32 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
         animate: true,
     })
     let st_link_sel = v.style(ui.Style {
-        bg: .Some(p.surface1),
-        border: .Some(p.sapphire),
-        border_w: 1.0,
+        bg: .Some(p.surface0),
         radius: 6.0,
-        color: .Some(p.lavender),
+        color: .Some(p.sapphire),
         pad: ui.Insets.xy(8.0, 4.0),
         font: ui.Font.sized(12.0, 1),
         animate: true,
     })
 
     let st_icon_btn = v.style(ui.Style {
-        bg: .Some(p.crust),
+        bg: .Some(p.mantle),
         hover_bg: .Some(p.surface0),
         pressed_bg: .Some(p.surface1),
         radius: 6.0,
         pad: ui.Insets.xy(7.0, 5.5),
         animate: true,
     })
-    let st_icon_btn_sel = v.style(ui.Style {
-        bg: .Some(p.surface0),
-        radius: 6.0,
-        pad: ui.Insets.xy(7.0, 5.5),
-        animate: true,
+    let st_mode = v.style(ui.Style { color: .Some(if s.vim_insert { p.peach } else { p.green }), font: ui.Font.sized(11.5, 1) })
+    let st_warn = v.style(ui.Style { color: .Some(p.peach), font: ui.Font.sized(11.5, 0) })
+    let st_toc = v.style(ui.Style {
+        bg: .Some(p.base), hover_bg: .Some(p.surface0), radius: 6.0, color: .Some(p.subtext),
+        pad: ui.Insets.xy(8.0, 4.0), font: ui.Font.sized(12.0, 0), animate: true,
     })
-    let st_chip_txt = v.style(ui.Style { color: .Some(p.subtext), font: ui.Font.sized(11.5, 0) })
-    let st_chip_txt_sel = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(11.5, 1) })
-    let st_seg_btn = v.style(ui.Style {
-        radius: 5.5,
-        animate: true,
-    })
-    let st_glide_pill = v.style(ui.Style {
-        bg: .Some(p.surface0),
-        border: .Some(p.surface1),
-        border_w: 1.0,
-        radius: 5.5,
-    })
-    let st_seg_wrap = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        border: .Some(p.surface0),
-        border_w: 1.0,
-        radius: 7.0,
-        pad: ui.Insets.xy(2.0, 2.0),
-    })
-    let st_brand_pill = v.style(ui.Style {
-        bg: .Some(p.crust),
-        pad: ui.Insets.xy(4.0, 2.0),
-    })
-    let st_insp_card = v.style(ui.Style {
-        bg: .Some(p.mantle),
-        pad: ui.Insets.xy(0.0, 4.0),
-    })
-    let st_count_badge = v.style(ui.Style {
-        color: .Some(p.overlay),
-        font: ui.Font.sized(10.5, 0),
-    })
+    let st_head = v.style(ui.Style { color: .Some(p.overlay), pad: ui.Insets.xy(8.0, 2.0), font: ui.Font.sized(12.0, 1) })
 
-    let filtered = filter_notes(s.vault.notes.view_of(), s.query, s.folder)
-    let sb_w = if s.show_sidebar && !s.zoomed { 276.0 } else { 0.0 }
-    let in_w = if s.show_inspector && !s.zoomed { 244.0 } else { 0.0 }
+    let sb_w = if s.show_sidebar && !s.zoomed { 252.0 } else { 0.0 }
+    let in_w = if s.show_inspector && !s.zoomed { 220.0 } else { 0.0 }
 
     v.col("shell", ui.Box { w: .Fill, h: .Fill, style: st_root }) { mut v =>
         // UNIFIED MACOS TITLEBAR
@@ -333,66 +334,20 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                 ph_icon_btn(mut v, s.home, "btn_sb", "sidebar-simple", 14.0, if sb_on { p.lavender } else { p.subtext }, st_icon_btn, Msg.ToggleSidebar)
                 ph_icon_btn(mut v, s.home, "btn_back", "caret-left", 13.0, p.subtext, st_icon_btn, Msg.NavBack)
                 ph_icon_btn(mut v, s.home, "btn_fwd", "caret-right", 13.0, p.subtext, st_icon_btn, Msg.NavForward)
-                v.row("brand_w", ui.Box { w: .Hug, gap: 6.0, align: .Center, style: st_brand_pill }) { mut v =>
-                    ph_icon(mut v, s.home, "ic_brand", "book-open-text", 14.0, p.lavender)
-                    v.text("brand", "folio", st_brand)
-                }
-            }
-
-            v.row("tb_mid", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                let seg_w = 78.0
-                let target_x = match cur_vm {
-                    .Preview => 0.0
-                    .Split => seg_w
-                    .Edit => seg_w * 2.0
-                }
-                let sp_curve = ui.motion.Spring { duration: 0.24, bounce: 0.0 }
-                let glide_tok = ui.motion.Token { enter: sp_curve, exit: sp_curve }
-                let pill_x = v.spring("vm_glide", target_x, glide_tok)
-                let p_sel = cur_vm == .Preview
-                let s_sel = cur_vm == .Split
-                let e_sel = cur_vm == .Edit
-
-                v.stack("vm_seg", ui.Box { w: .Fixed { pt: seg_w * 3.0 + 6.0 }, h: .Fixed { pt: 30.0 }, style: st_seg_wrap }) { mut v =>
-                    // Layer 1: spring-gliding active pill
-                    v.row("vm_bg_row", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-                        if pill_x > 0.5 {
-                            v.spacer("vm_off", .Fixed { pt: pill_x }, .Fixed { pt: 24.0 })
-                        }
-                        v.rect("vm_pill", ui.Box { w: .Fixed { pt: seg_w }, h: .Fixed { pt: 24.0 }, style: st_glide_pill })
-                    }
-                    // Layer 2: foreground interactive segments
-                    v.row("vm_fg_row", ui.Box { w: .Fill, h: .Fill, gap: 0.0, align: .Center }) { mut v =>
-                        v.row("vm_prev", ui.Box { w: .Fixed { pt: seg_w }, h: .Fixed { pt: 24.0 }, gap: 5.0, justify: .Center, align: .Center, style: st_seg_btn }) { mut v =>
-                            v.on_click(Msg.SetViewMode { mode: .Preview })
-                            ph_icon(mut v, s.home, "vm_prev_ic", "eye", 13.0, if p_sel { p.lavender } else { p.overlay })
-                            v.text("vm_prev_t", "Preview", if p_sel { st_chip_txt_sel } else { st_chip_txt })
-                        }
-                        v.row("vm_split", ui.Box { w: .Fixed { pt: seg_w }, h: .Fixed { pt: 24.0 }, gap: 5.0, justify: .Center, align: .Center, style: st_seg_btn }) { mut v =>
-                            v.on_click(Msg.SetViewMode { mode: .Split })
-                            ph_icon(mut v, s.home, "vm_split_ic", "columns", 13.0, if s_sel { p.lavender } else { p.overlay })
-                            v.text("vm_split_t", "Split", if s_sel { st_chip_txt_sel } else { st_chip_txt })
-                        }
-                        v.row("vm_edit", ui.Box { w: .Fixed { pt: seg_w }, h: .Fixed { pt: 24.0 }, gap: 5.0, justify: .Center, align: .Center, style: st_seg_btn }) { mut v =>
-                            v.on_click(Msg.SetViewMode { mode: .Edit })
-                            ph_icon(mut v, s.home, "vm_edit_ic", "code", 13.0, if e_sel { p.lavender } else { p.overlay })
-                            v.text("vm_edit_t", "Edit", if e_sel { st_chip_txt_sel } else { st_chip_txt })
-                        }
+                // One pane has its tabs up here; several each keep their own.
+                if live_pane_ids(s).len() == 1 && s.active_pane < s.panes.len() {
+                    v.spacer("tb_gap", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
+                    if s.zoomed && !s.show_graph && cur_ni < s.vault.notes.len() {
+                        v.text("tb_title", s.vault.notes[cur_ni].title, st_meta)
+                    } else {
+                        draw_tabs(mut v, s, s.active_pane, p, p.mantle)
                     }
                 }
             }
-
             v.row("tb_r", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                ph_icon_btn(mut v, s.home, "btn_home", "house", 13.5, p.subtext, st_icon_btn, Msg.OpenHomepage)
-                ph_icon_btn(mut v, s.home, "btn_daily", "calendar", 13.5, p.subtext, st_icon_btn, Msg.OpenDailyNote)
-                ph_icon_btn(mut v, s.home, "btn_bm", "bookmark", 13.5, if s.show_bookmarks { p.lavender } else { p.subtext }, if s.show_bookmarks { st_icon_btn_sel } else { st_icon_btn }, Msg.ToggleBookmarks)
-                ph_icon_btn(mut v, s.home, "btn_gv", "network", 14.0, if s.show_graph { p.lavender } else { p.subtext }, if s.show_graph { st_icon_btn_sel } else { st_icon_btn }, Msg.ToggleGraph)
-                ph_icon_btn(mut v, s.home, "btn_zoom", "arrows-out-simple", 14.0, if s.zoomed { p.lavender } else { p.subtext }, if s.zoomed { st_icon_btn_sel } else { st_icon_btn }, Msg.ToggleZoom)
-                ph_chip_btn(mut v, s.home, "btn_theme", "palette", theme_display_name(s.theme), 13.0, p.subtext, st_chip, st_chip_txt, Msg.ToggleTheme)
-                v.button_styled("btn_vim", if s.vim_mode { "VIM" } else { "STD" }, if s.vim_mode { st_chip_sel } else { st_chip }, Msg.ToggleVim)
-                ph_icon_btn(mut v, s.home, "btn_help", "keyboard", 14.0, if s.show_help { p.lavender } else { p.subtext }, if s.show_help { st_icon_btn_sel } else { st_icon_btn }, Msg.ToggleHelp)
-                let in_on = s.show_inspector && !s.zoomed
-                ph_icon_btn(mut v, s.home, "btn_insp", "graph", 14.0, if in_on { p.lavender } else { p.subtext }, st_icon_btn, Msg.ToggleInspector)
+                let vm_icon = match cur_vm { .Preview => "eye", .Split => "columns", .Edit => "code" }
+                ph_icon_btn(mut v, s.home, "btn_vm", vm_icon, 14.0, p.subtext, st_icon_btn, Msg.CycleViewMode)
+                ph_icon_btn(mut v, s.home, "btn_menu", "more", 14.0, if s.menu_open { p.lavender } else { p.subtext }, st_icon_btn, Msg.ToggleMenu)
             }
         }
 
@@ -402,32 +357,14 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
             v.col("sidebar", ui.Box { w: .Fixed { pt: sb_w }, h: .Fill, gap: 8.0, style: st_sidebar }) { mut v =>
                 v.spring_size()
                 if s.show_sidebar && !s.zoomed {
-                    v.row("sb_hdr", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                        v.row("sb_hdr_l", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                            v.button_styled("sb_t_files", "Files", if !s.show_bookmarks { st_chip_sel } else { st_chip }, Msg.ToggleBookmarks)
-                            v.button_styled("sb_t_bm", "Bookmarks (${s.bookmarks.len()})", if s.show_bookmarks { st_chip_sel } else { st_chip }, Msg.ToggleBookmarks)
-                        }
-                        v.row("sb_hdr_r", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                            if !s.show_bookmarks {
-                                ph_icon_btn(mut v, s.home, "btn_coll", "collapse", 12.0, p.overlay, st_icon_btn, Msg.CollapseAllFolders)
-                            }
-                            v.text("count", "${filtered.len()}", st_meta)
-                        }
-                    }
-
-                    v.field("search", "Search notes (⇧⌘F or /)...", s.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: st_field }, { move q =>
+                    v.field("search", "Search notes", s.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: st_field }, { move q =>
                         Msg.SetQuery { text: move q }
                     })
 
-                    v.row("chips1", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                        v.button_styled("f_all", "All", if s.folder.is_empty() { st_chip_sel } else { st_chip }, Msg.SetFolder { folder: "" })
-                        v.button_styled("f_qn", "Quick", if s.folder == "00 Quick Notes" { st_chip_sel } else { st_chip }, Msg.SetFolder { folder: "00 Quick Notes" })
-                        v.button_styled("f_pr", "Projects", if s.folder == "01 Project" { st_chip_sel } else { st_chip }, Msg.SetFolder { folder: "01 Project" })
-                    }
-                    v.row("chips2", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                        v.button_styled("f_ar", "Areas", if s.folder == "02 Areas" { st_chip_sel } else { st_chip }, Msg.SetFolder { folder: "02 Areas" })
-                        v.button_styled("f_rs", "Resources", if s.folder == "03 Resources" { st_chip_sel } else { st_chip }, Msg.SetFolder { folder: "03 Resources" })
-                        v.button_styled("f_ac", "Archive", if s.folder == "04 Archive" { st_chip_sel } else { st_chip }, Msg.SetFolder { folder: "04 Archive" })
+                    if s.show_bookmarks {
+                        v.button_styled("bm_off", "Bookmarks  ×", st_chip_sel, Msg.ToggleBookmarks)
+                    } else if !s.folder.is_empty() {
+                        v.button_styled("f_off", "${plain_folder(s.folder)}  ×", st_chip_sel, Msg.SetFolder { folder: "" })
                     }
 
                     let tree_rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
@@ -510,7 +447,7 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                                         v.row("fld_l_$i", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
                                             ph_icon(mut v, s.home, "ic_ch_$i", chev_name, 9.0, p.overlay)
                                             ph_icon(mut v, s.home, "ic_fld_$i", icon_name, 12.5, f_col)
-                                            v.text("fld_t_$i", truncate_crumb(row.label, 20), if is_cursor { st_fld_txt_sel } else { st_fld_txt })
+                                            v.text("fld_t_$i", truncate_crumb(plain_folder(row.label), 20), if is_cursor { st_fld_txt_sel } else { st_fld_txt })
                                         }
                                         v.text("fld_c_$i", "${row.count}", st_fld_cnt)
                                     }
@@ -572,8 +509,8 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                         v.rect("hk_hr", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
                         v.text("hk_s1", "PANES & TABS (TMUX)", st_section)
                         v.row("hk1", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk1k", "Ctrl+h / Ctrl+l / Tab", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk1v", "Switch pane (Sidebar ↔ Panes, both halves of Split ↔ Inspector)", st_hk_v) }
-                        v.row("hk2", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk2k", "⌘D", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk2v", "Toggle 2-pane split (2 independent notes)", st_hk_v) }
-                        v.row("hk3", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk3k", "⌘T / ⌘W / H / L", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk3v", "New tab / Close tab / Prev & Next tab", st_hk_v) }
+                        v.row("hk2", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk2k", "⌘D / ⌘-click a link", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk2v", "Split the pane / Open the link at the right", st_hk_v) }
+                        v.row("hk3", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk3k", "⌘T / ⌘W / H / L", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk3v", "New tab / Close tab or pane / Prev & Next tab", st_hk_v) }
                         v.row("hk4", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk4k", "z / [ / ]", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk4v", "Zen zoom / Toggle Sidebar & Inspector", st_hk_v) }
                         v.text("hk_s2", "VIM EDITING & VIEW", st_section)
                         v.row("hk5", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5k", "j / k / g / G", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5v", "Move line cursor in Editor (or tree in Sidebar)", st_hk_v) }
@@ -610,85 +547,48 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                     let bl_count = note.backlinks.len()
                     let headings = extract_headings(note.body)
 
-                    if headings.len() > 0 {
-                        v.col("toc_card", ui.Box { w: .Fill, gap: 4.0, style: st_insp_card }) { mut v =>
-                            v.row("toc_hrow", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                                v.row("toc_hl", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
-                                    ph_icon(mut v, s.home, "ic_toc", "outline", 12.0, p.lavender)
-                                    v.text("toc_hdr", "OUTLINE", st_section)
-                                }
-                                v.text("toc_cnt", "${headings.len()}", st_count_badge)
-                            }
+                    if headings.len() > 1 {
+                        v.col("toc_card", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                            v.text("toc_hdr", "Outline", st_head)
                             let h_lim = if headings.len() > 12 { 12u64 } else { headings.len() }
                             for hi in 0..h_lim {
                                 let .Some(hd) = headings.get_view(hi) else { continue }
                                 let ind = if hd.level == 1 { "" } else if hd.level == 2 { "  " } else { "    " }
-                                v.button_box("toc_$hi", "$ind${truncate_crumb(hd.text, 24)}", .Fill, .Hug, st_link_btn, Msg.JumpHeading { line_idx: hd.line_idx })
+                                v.button_box("toc_$hi", "$ind${truncate_crumb(hd.text, 24)}", .Fill, .Hug, st_toc, Msg.JumpHeading { line_idx: hd.line_idx })
                             }
                         }
                     }
 
-                    v.col("bl_card", ui.Box { w: .Fill, gap: 6.0, style: st_insp_card }) { mut v =>
-                        v.row("bl_hrow", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                            v.row("bl_hl", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
-                                ph_icon(mut v, s.home, "ic_bl", "arrow-bend-up-left", 12.0, p.peach)
-                                v.text("bl_hdr", "BACKLINKS", st_section)
-                            }
-                            v.row("bl_cnt_w", ui.Box { w: .Hug, align: .Center, style: st_count_badge }) { mut v =>
-                                v.text("bl_cnt", "$bl_count", st_count_badge)
-                            }
-                        }
-                        if bl_count == 0 {
-                            v.text("bl_none", "No backlinks", st_meta)
-                        } else {
+                    if bl_count > 0 {
+                        v.col("bl_card", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                            v.text("bl_hdr", "Linked from", st_head)
                             for bi in 0..bl_count {
-                                let bidx = note.backlinks[bi]
-                                let .Some(bn) = s.vault.notes.get_view(bidx) else { continue }
+                                let .Some(bn) = s.vault.notes.get_view(note.backlinks[bi]) else { continue }
                                 let is_cur = in_focused && s.insp_sel == bi
-                                v.button_box("bl_$bi", bn.title, .Fill, .Hug, if is_cur { st_link_sel } else { st_link_btn }, Msg.SelectNote { idx: bidx })
+                                v.button_box("bl_$bi", bn.title, .Fill, .Hug, if is_cur { st_link_sel } else { st_link_btn }, Msg.OpenBacklink { idx: note.backlinks[bi] })
                             }
                         }
                     }
 
-                    v.col("ol_card", ui.Box { w: .Fill, gap: 6.0, style: st_insp_card }) { mut v =>
-                        v.row("ol_hrow", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                            v.row("ol_hl", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
-                                ph_icon(mut v, s.home, "ic_ol", "link", 12.0, p.sapphire)
-                                v.text("ol_hdr", "LINKS", st_section)
-                            }
-                            v.row("ol_cnt_w", ui.Box { w: .Hug, align: .Center, style: st_count_badge }) { mut v =>
-                                v.text("ol_cnt", "${note.links.len()}", st_count_badge)
-                            }
-                        }
-                        if note.links.len() == 0 {
-                            v.text("ol_none", "No outgoing links", st_meta)
-                        } else {
+                    if note.links.len() > 0 {
+                        v.col("ol_card", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                            v.text("ol_hdr", "Links", st_head)
                             let lim = if note.links.len() > 20 { 20u64 } else { note.links.len() }
                             for li in 0..lim {
                                 let .Some(lk) = note.links.get_view(li) else { continue }
                                 let is_cur = in_focused && s.insp_sel == (bl_count + li)
-                                v.button_box("ol_$li", "[[$lk]]", .Fill, .Hug, if is_cur { st_link_sel } else { st_link_btn }, Msg.JumpTitle { title: lk.to_owned() })
+                                v.button_box("ol_$li", lk, .Fill, .Hug, if is_cur { st_link_sel } else { st_link_btn }, Msg.OpenLink { title: lk.to_owned(), flip: false })
                             }
                         }
                     }
 
-                    v.col("tg_card", ui.Box { w: .Fill, gap: 6.0, style: st_insp_card }) { mut v =>
-                        v.row("tg_hrow", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
-                            v.row("tg_hl", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
-                                ph_icon(mut v, s.home, "ic_tg", "tag", 12.0, p.mauve)
-                                v.text("tg_hdr", "TAGS", st_section)
-                            }
-                            v.row("tg_cnt_w", ui.Box { w: .Hug, align: .Center, style: st_count_badge }) { mut v =>
-                                v.text("tg_cnt", "${note.tags.len()}", st_count_badge)
-                            }
-                        }
-                        if note.tags.len() == 0 {
-                            v.text("tg_none", "No tags", st_meta)
-                        } else {
+                    if note.tags.len() > 0 {
+                        v.col("tg_card", ui.Box { w: .Fill, gap: 0.0 }) { mut v =>
+                            v.text("tg_hdr", "Tags", st_head)
                             let lim = if note.tags.len() > 20 { 20u64 } else { note.tags.len() }
                             for ti in 0..lim {
                                 let .Some(tg) = note.tags.get_view(ti) else { continue }
-                                v.button_box("tg_$ti", tg, .Fill, .Hug, st_pill_tag, Msg.SetQuery { text: tg.to_owned() })
+                                v.button_box("tg_$ti", tg, .Fill, .Hug, st_toc, Msg.SetQuery { text: tg.to_owned() })
                             }
                         }
                     }
@@ -696,7 +596,7 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
             }
         }
 
-        // TMUX STATUSLINE / VIM EX COMMAND BAR
+        // STATUSLINE / VIM EX COMMAND BAR
         v.row("statusbar", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, justify: .SpaceBetween, align: .Center, style: st_statusbar }) { mut v =>
             if s.cmd_mode {
                 let st_cmd = v.style(ui.Style {
@@ -714,30 +614,18 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                     Msg.SetCmdBuf { text: move t }
                 })
             } else {
-                v.row("sb_l", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                    let mode_lbl = if !s.vim_mode { "STD" } else if s.vim_insert { "INSERT" } else if s.sel is .Some(_) { "VISUAL" } else { "NORMAL" }
-                    let mode_st = if !s.vim_mode { st_pill_meta } else if s.vim_insert { st_pill_peach } else { st_pill_green }
-                    v.row("st_mode_w", ui.Box { w: .Hug, align: .Center, style: mode_st }) { mut v =>
-                        v.text("st_mode", mode_lbl, mode_st)
-                    }
-                    let pane_name = match s.focus {
-                        .Sidebar => "SIDEBAR"
-                        .Editor => "PANE ${s.active_pane + 1}"
-                        .Inspector => "INSPECTOR"
-                    }
-                    v.row("st_pane_w", ui.Box { w: .Hug, align: .Center, style: st_pill_lav }) { mut v =>
-                        v.text("st_pane", pane_name, st_pill_lav)
+                v.row("sb_l", ui.Box { w: .Hug, gap: 14.0, align: .Center }) { mut v =>
+                    if s.vim_mode {
+                        v.text("st_mode", if s.vim_insert { "INSERT" } else if s.sel is .Some(_) { "VISUAL" } else { "NORMAL" }, st_mode)
                     }
                     if s.focus == .Editor {
-                        v.row("st_ln_w", ui.Box { w: .Hug, align: .Center, style: st_pill_meta }) { mut v =>
-                            v.text("st_ln", "Ln ${s.editor_line + 1}, Col ${s.editor_col + 1}", st_pill_meta)
-                        }
+                        v.text("st_ln", "Ln ${s.editor_line + 1}, Col ${s.editor_col + 1}", st_meta)
+                    } else {
+                        v.text("st_pane", if s.focus == .Sidebar { "Files" } else { "Links" }, st_meta)
                     }
                     if s.vim_count > 0 || !s.vim_pending.is_empty() {
                         let pend_lbl = if s.vim_count > 0 { "${s.vim_count}${s.vim_pending}" } else { s.vim_pending.clone() }
-                        v.row("st_pend_w", ui.Box { w: .Hug, align: .Center, style: st_pill_peach }) { mut v =>
-                            v.text("st_pend", pend_lbl, st_pill_peach)
-                        }
+                        v.text("st_pend", pend_lbl, st_warn)
                     }
                     if !s.status.is_empty() {
                         v.text("st_msg", s.status, st_meta)
@@ -746,7 +634,15 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                 if !s.update_ready.is_empty() {
                     v.button_styled("st_upd", "Update to ${s.update_ready}", st_pill_green, Msg.CheckUpdates)
                 }
-                v.text("st_hints", "j/k line · i/o/cc edit · dd/yy/p · u undo · :w/:q · jk/Esc · ? help", st_meta)
+                if cur_ni < s.vault.notes.len() {
+                    if s.conflicts.contains(cur_ni) {
+                        v.text("st_conf", "Changed outside Folio: :w! keeps yours, :e! loads theirs", st_warn)
+                    } else {
+                        let body = s.vault.notes[cur_ni].body
+                        let hits = count_query_matches(body, s.query)
+                        v.text("st_words", if hits > 0 { "$hits matches" } else { "${count_words(body)} words" }, st_meta)
+                    }
+                }
             }
         }
     }
