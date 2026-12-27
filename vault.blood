@@ -82,7 +82,8 @@ pub fn extract_wikilinks(body: str) -> Vec<str> {
                 for k in start..j {
                     let b = body.byte(k)
                     if b == '|' || b == '#' {
-                        end = k
+                        // `[[note\|alias]]` inside a table.
+                        end = if b == '|' && k > start && body.byte(k - 1) == '\\' { k - 1 } else { k }
                         break
                     }
                 }

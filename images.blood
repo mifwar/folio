@@ -29,7 +29,7 @@ pub struct Pic {
 pub fn embed_at(s: str, i: u64, to: u64) -> Option<(Span, u64)> {
     if i + 2 < to && s.byte(i + 1) == '[' && s.byte(i + 2) == '[' {
         let end = find_in(s, "]]", i + 3, to)
-        let bar = find_in(s, "|", i + 3, end)
+        let bar = split_alias(s, i + 3, end).0
         if end == to || !is_picture(s[i + 3..bar].trim()) { return .None }
         return .Some((Span { a: base_name(s, i + 3, bar), b: bar, kind: .Pic, la: i + 3, lb: bar }, end + 2))
     }
@@ -49,7 +49,7 @@ pub fn embed_at(s: str, i: u64, to: u64) -> Option<(Span, u64)> {
 
 /// Width asked for with `|300` or `|300x200` at the end of the name or description, or 0.
 priv fn asked_width(s: str, sp: Span) -> f32 {
-    let to = if s.byte(sp.lb) == '|' { find_in(s, "]]", sp.lb, s.len()) } else { sp.b }
+    let to = if s.byte(sp.lb) == '|' || s.byte(sp.lb) == '\\' { find_in(s, "]]", sp.lb, s.len()) } else { sp.b }
     let from = to
     for i in sp.a..to { if s.byte(i) == '|' { from = i + 1 } }
     let n: u64 = 0
@@ -196,7 +196,8 @@ test "pictures are found anywhere in a line, with their widths" {
     assert(found_pics("  ![[x/a b.PNG|300x200]] ") == [("x/a b.PNG", 300.0)])
     assert(found_pics("see ![[a.svg]], **![x|40](img/a%20(1).jpg)** and ![[b.png|alt]]") == [("a.svg", 0.0), ("img/a%20(1).jpg", 40.0), ("b.png", 0.0)])
     assert(found_pics("![](https://x.y/badge?a=1 \"t\")![|20](https://x.y/z)") == [("https://x.y/badge?a=1", 0.0), ("https://x.y/z", 20.0)])
-    assert(extract_wikilinks("![[a.png]] [[b]] ![[c]]") == ["b", "c"])
+    assert(found_pics("![[a.png\\|80]] ![x\\|40](b.png)") == [("a.png", 80.0), ("b.png", 40.0)])
+    assert(extract_wikilinks("![[a.png\\|80]] [[b\\|x]] ![[c]]") == ["b", "c"])
     for no in ["![[a note]]", "[[a.png]]", "`![[a.png]]`", "%%![[a.png]]%%", "![](http://x.y/a.png)", "![](file:///a.png)", "![[]]", "![", "![]()", "!", "![a](b.png", "![[a.png"] {
         assert(found_pics(no).is_empty())
     }
