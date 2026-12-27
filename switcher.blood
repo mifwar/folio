@@ -1,0 +1,278 @@
+namespace folio
+
+// Quick switcher (⌘O): find a note by name, or create it.
+
+priv const SHOWN: u64 = 12
+priv const NEW_NOTE_DIR: str = "00 Quick Notes"
+
+pub enum PickAct {
+    Open
+    Close
+    Query { text: str }
+    Step { delta: i64 }
+    /// Row `at`, or the selected one. `tab`: in a new tab.
+    Go { at: Option<u64>, tab: bool }
+    Create
+}
+
+priv fn pick_field_id() -> ui.Id {
+    ui.key("app").child("pick").child("mid").child("card").child("q")
+}
+
+priv fn word_start(s: str, at: u64) -> bool {
+    at == 0 || (s.byte(at - 1) < 0x80u8 && !is_word_byte(s.byte(at - 1)))
+}
+
+/// Letters of `word` in order anywhere in `s`: "prjx" finds "Projects Index".
+priv fn has_letters(s: str, word: str) -> bool {
+    let k: u64 = 0
+    for i in 0..s.len() {
+        if k < word.len() && ascii_lower_byte(s.byte(i)) == ascii_lower_byte(word.byte(k)) { k += 1 }
+    }
+    k == word.len()
+}
+
+/// 0 when some word of `q` matches nowhere. Title beats path, whole words beat fragments.
+pub fn match_score(title: str, rel: str, q: str) -> u64 {
+    if eq_icase(title, q) { return 100000 }
+    let total: u64 = 0
+    for w in q.split(" ") {
+        if w.is_empty() { continue }
+        let pts: u64 = if find_icase(title, w) is .Some(at) {
+            if at == 0 { 500 } else if word_start(title, at) { 400 } else { 200 }
+        } else if contains_icase(rel, w) { 100 } else if has_letters(title, w) { 20 } else { 0 }
+        if pts == 0 { return 0 }
+        total += pts
+    }
+    // Among equals the shorter title is the closer match.
+    total * 10 + (if title.len() < 200 { (200 - title.len()) / 20 } else { 0 })
+}
+
+/// Best matches first; with no query, recently opened notes first and the current one last.
+pub fn switch_matches(notes: [Note], recent: Vec<u64>, q_raw: str) -> Vec<u64> {
+    let q = q_raw.trim()
+    let out: Vec<u64> = []
+    if q.is_empty() {
+        let k = recent.len()
+        while k > 0 {
+            k -= 1
+            if k + 1 < recent.len() && recent[k] < notes.len() { out.push(recent[k]) }
+        }
+        for i in 0..notes.len() {
+            if out.len() >= 50 { break }
+            if !recent.contains(i) { out.push(i) }
+        }
+        return out
+    }
+    let scored: Vec<(u64, u64)> = []
+    for i in 0..notes.len() {
+        let pts = match_score(notes[i].title, notes[i].rel_path, q)
+        if pts > 0 { scored.push((pts, i)) }
+    }
+    scored.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } }
+    for i in 0..scored.len() {
+        if i >= 50 { break }
+        out.push(scored[i].1)
+    }
+    out
+}
+
+/// Vault path for a typed name, `.None` when no file may be called that.
+pub fn new_note_rel(q_raw: str) -> Option<str> {
+    let q = q_raw.trim()
+    let name = if q.ends_with(".md") { "${q[0..q.len() - 3]}" } else { q.clone() }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 32u8 || b == '\\' || b == ':' || b == '#' || b == '^' || b == '[' || b == ']' || b == '|' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' { return .None }
+    }
+    let parts = name.split("/")
+    for p in parts {
+        // Hidden and "_Media" folders are not indexed; empty and ".." parts are not places.
+        if p.trim().is_empty() || p != p.trim() || p.starts_with(".") || p == "_Media" || p == "node_modules" { return .None }
+    }
+    .Some(if parts.len() > 1 { "$name.md" } else { "$NEW_NOTE_DIR/$name.md" })
+}
+
+/// The path the Create row offers: none for an empty, unusable or already taken name.
+priv fn create_offer(s: App) -> Option<str> {
+    let rel = new_note_rel(s.pick_q)?
+    for i in 0..s.vault.notes.len() {
+        if eq_icase(s.vault.notes[i].rel_path, rel) { return .None }
+    }
+    .Some(rel)
+}
+
+priv fn close_pick(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.pick_open = false
+    s.pick_q = ""
+    s.pick_sel = 0
+    if s.focus != .Editor { s.vim_insert = false }
+    // In INSERT, `settle` hands the keyboard back to the editor.
+    if !s.vim_insert { cmds.focus(ui.Id.none()) }
+}
+
+priv fn open_picked(mut s: App, idx: u64, tab: bool, mut cmds: ui.Cmds<Msg>) {
+    s.vim_insert = false
+    close_pick(mut s, mut cmds)
+    let pid = active_pane_id(s)
+    if tab && pid < s.panes.len() { open_note_in_pane(mut s.panes[pid], idx, true) }
+    push_history(mut s, idx)
+    s.focus = .Editor
+    s.show_graph = false
+    s.show_help = false
+    clamp_caret(mut s)
+    s.status = "opened ${s.vault.notes[idx].rel_path}"
+}
+
+priv fn create_picked(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let .Some(rel) = create_offer(s) else {
+        s.status = "cannot create a note with that name"
+        return
+    }
+    let abs = "${s.vault.root}/$rel"
+    let dir = dir_of_rel(rel)
+    let made = try {
+        std.sys.Fs.make_dir_all("${s.vault.root}/$dir")?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    // Obsidian may have made this file since folio read the vault: show it, don't shadow it.
+    let there: Option<str> = if read_disk(abs) is .Text { text } { .Some(text.clone()) } else { .None }
+    let title = title_from_rel(rel)
+    let idx = s.vault.notes.len()
+    s.vault.notes.push(Note {
+        folder: top_folder(rel),
+        rel_path: move rel,
+        abs_path: move abs,
+        body: there.clone() ?? "# $title\n\n",
+        title: move title,
+        disk: there.clone(),
+        links: [],
+        tags: [],
+        backlinks: [],
+    })
+    open_picked(mut s, idx, true, mut cmds)
+    if there is .Some(_) { return }
+    let _ = s.dirty_notes.insert(idx)
+    if made && save_note(mut s, idx, false) { s.status = "created ${s.vault.notes[idx].rel_path}" }
+    // Ready to type under the title.
+    cmds.send(Msg.JumpEdge { bottom: true })
+    cmds.send(Msg.EnterInsert { after_new_line: false })
+}
+
+pub fn apply_pick(mut s: App, move act: PickAct, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    match move act {
+        .Open => {
+            s.pick_open = true
+            s.pick_q = ""
+            s.pick_sel = 0
+            s.cmd_mode = false
+            s.cmd_buf = ""
+            cmds.focus(pick_field_id())
+        }
+        .Close => close_pick(mut s, mut cmds)
+        .Query { text } => {
+            s.pick_q = move text
+            s.pick_sel = 0
+        }
+        .Step { delta } => {
+            let n = switch_matches(s.vault.notes.view_of(), s.recent, s.pick_q).len() + (if create_offer(s) is .Some(_) { 1u64 } else { 0u64 })
+            if n == 0 { return }
+            s.pick_sel = if delta > 0 { (s.pick_sel + 1) % n } else { (s.pick_sel + n - 1) % n }
+        }
+        .Go { at, tab } => {
+            let found = switch_matches(s.vault.notes.view_of(), s.recent, s.pick_q)
+            let k = at ?? s.pick_sel
+            if k < found.len() { open_picked(mut s, found[k], tab, mut cmds) } else { create_picked(mut s, mut cmds) }
+        }
+        .Create => create_picked(mut s, mut cmds)
+    }
+}
+
+pub fn draw_switcher(mut v: ui.View<Msg>, s: App, p: Palette) {
+    if !s.pick_open { return }
+    let st_scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.crust.with_alpha(0.55)) })
+    let st_card = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(p.mantle), border: .Some(p.surface1), border_w: 1.0,
+        radius: 10.0, pad: ui.Insets.all(8.0),
+    })
+    let st_q = v.style(ui.Style { bg: .Some(p.mantle), color: .Some(p.text), pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(15.0, 0) })
+    let st_row = v.style(ui.Style { hover_bg: .Some(p.surface0.with_alpha(0.6)), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0) })
+    let st_on = v.style(ui.Style { bg: .Some(p.surface0), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0) })
+    let st_title = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(13.5, 0) })
+    let st_dim = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.5, 0) })
+    let st_hr = v.style(ui.Style { bg: .Some(p.surface0) })
+    let found = switch_matches(s.vault.notes.view_of(), s.recent, s.pick_q)
+    let offer = create_offer(s)
+    let n = found.len() + (if offer is .Some(_) { 1u64 } else { 0u64 })
+    let first = if s.pick_sel >= SHOWN { s.pick_sel + 1 - SHOWN } else { 0 }
+
+    v.stack("pick", ui.Box { w: .Fill, h: .Fill, style: st_scrim }) { mut v =>
+        v.rect("back", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(Msg.Pick { act: .Close })
+        v.decorative()
+        v.col("mid", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            v.spacer("top", .Fixed { pt: 1.0 }, .Fixed { pt: v.height() * 0.14 })
+            v.col("card", ui.Box { w: .Fixed { pt: 620.0 }, h: .Hug, gap: 2.0, style: st_card }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, Msg.Pick { act: .Close })
+                v.field("q", "Find or create a note...", s.pick_q, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: st_q }, { move t =>
+                    Msg.Pick { act: .Query { text: move t } }
+                })
+                v.on_input { move e =>
+                    match e.kind {
+                        .Key { key, repeat: _ } => match key {
+                            .Enter => .Send(Msg.Pick { act: if e.mods.shift { PickAct.Create } else { PickAct.Go { at: .None, tab: e.mods.cmd } } })
+                            .Escape => .Send(Msg.Pick { act: .Close })
+                            .Down => .Send(Msg.Pick { act: .Step { delta: 1 } })
+                            .Up => .Send(Msg.Pick { act: .Step { delta: -1 } })
+                            .Tab => .Take
+                            .Char { ch } => {
+                                if e.mods.cmd && ch == 'o' { return .Send(Msg.Pick { act: .Close }) }
+                                if e.mods.ctrl && (ch == 'j' || ch == 'n') { return .Send(Msg.Pick { act: .Step { delta: 1 } }) }
+                                if e.mods.ctrl && (ch == 'k' || ch == 'p') { return .Send(Msg.Pick { act: .Step { delta: -1 } }) }
+                                .Pass
+                            }
+                            _ => .Pass
+                        }
+                        _ => .Pass
+                    }
+                }
+                v.rect("hr", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
+                for i in first..n {
+                    if i >= first + SHOWN { break }
+                    v.row("r$i", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 12.0, justify: .SpaceBetween, align: .Center, style: if i == s.pick_sel { st_on } else { st_row } }) { mut v =>
+                        v.on_click(Msg.Pick { act: .Go { at: .Some(i), tab: false } })
+                        if i < found.len() {
+                            v.text("t", s.vault.notes[found[i]].title, st_title)
+                            v.text("d", dir_of_rel(s.vault.notes[found[i]].rel_path), st_dim)
+                        } else if offer is .Some(rel) {
+                            v.text("t", "Create \"${title_from_rel(rel)}\"", st_title)
+                            v.text("d", dir_of_rel(rel), st_dim)
+                        }
+                    }
+                }
+                if n == 0 { v.text_box("none", "No notes found", .Fill, .Fixed { pt: 30.0 }, st_dim) }
+                v.rect("hr2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
+                v.text_box("keys", "↑↓ choose  ·  ↵ open  ·  ⌘↵ new tab  ·  ⇧↵ create  ·  esc close", .Fill, .Fixed { pt: 22.0 }, st_dim)
+            }
+        }
+    }
+}
+
+test "switcher ranks titles over paths and needs every word" {
+    assert(match_score("Home", "Home.md", "home") > match_score("Homework", "Homework.md", "home"))
+    assert(match_score("Projects Index", "01/Projects Index.md", "proj ind") > match_score("Index", "Projects/Index.md", "proj ind"))
+    assert(match_score("Index", "Projects/Index.md", "proj ind") > 0)
+    assert(match_score("Projects", "a/Projects.md", "proj ind") == 0)
+    assert(match_score("Projects Index", "a.md", "prjx") > 0)
+}
+
+test "typed names become safe vault paths" {
+    assert(new_note_rel(" idea ") == .Some("00 Quick Notes/idea.md"))
+    assert(new_note_rel("01 Project/x/Plan.md") == .Some("01 Project/x/Plan.md"))
+    for bad in ["", "../x", "a//b", "/etc/x", ".hidden", "a:b", "x/", "[[x]]"] {
+        assert(new_note_rel(bad) is .None)
+    }
+}

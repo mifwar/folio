@@ -88,6 +88,7 @@ pub enum Msg {
     JumpHeading { line_idx: u64 }
     Reload
     AutoSave
+    Pick { act: PickAct }
     Quit
 }
 
@@ -129,6 +130,11 @@ pub struct App {
     pub undo_stack: Vec<str>
     pub cmd_mode: bool
     pub cmd_buf: str
+    pub pick_open: bool
+    pub pick_q: str
+    pub pick_sel: u64
+    /// Notes in the order they were last shown, newest last.
+    pub recent: Vec<u64>
     pub sidebar_row: u64
     pub sidebar_scroll: u64
     pub expanded: Set<str>
@@ -148,11 +154,11 @@ pub struct App {
 }
 
 priv fn search_field_id() -> ui.Id {
-    ui.key("shell").child("workspace").child("sidebar").child("search")
+    ui.key("app").child("shell").child("workspace").child("sidebar").child("search")
 }
 
 priv fn cmd_field_id() -> ui.Id {
-    ui.key("shell").child("statusbar").child("cmd_input")
+    ui.key("app").child("shell").child("statusbar").child("cmd_input")
 }
 
 priv fn push_undo(mut s: App, note_idx: u64) {

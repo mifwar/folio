@@ -175,7 +175,7 @@ pub fn step_focus_rex(mut s: App, dir: i64) {
 }
 
 pub fn pane_ui_id(s: App, target_pane: u64) -> ui.Id {
-    let root_base = ui.key("shell").child("workspace").child("panes_area")
+    let root_base = ui.key("app").child("shell").child("workspace").child("panes_area")
     let nodes = s.split_nodes.view_of()
     let stack_idx: Vec<u64> = [s.split_root]
     let stack_id: Vec<ui.Id> = [root_base]
