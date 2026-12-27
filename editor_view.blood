@@ -224,10 +224,10 @@ priv fn draw_editor_pane(
             let split = pane.view_mode == .Split
             let ew = if split { (dw - 17.0) * 0.5 } else { dw }
             v.row("edrow_$pane_id", ui.Box { w: .Fill, h: .Fixed { pt: dh }, gap: 8.0 }) { mut v =>
-                draw_doc(mut v, s, pane_id, ew, dh, pane.view_mode != .Preview, true, p, m)
+                draw_doc(mut v, s, pane_id, ew, dh, pane.view_mode != .Preview, false, p, m)
                 if split {
                     v.rect("sp_div_$pane_id", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: st_hr })
-                    draw_doc(mut v, s, pane_id, ew, dh, false, false, p, m)
+                    draw_doc(mut v, s, pane_id, ew, dh, false, true, p, m)
                 }
             }
         } else {

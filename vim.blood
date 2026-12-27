@@ -131,7 +131,7 @@ pub fn handle_ex_command(
     } else if raw_cmd == "e!" {
         load_theirs(mut s)
     } else if raw_cmd == "q!" {
-        cmds.quit()
+        leave(s, mut cmds)
     } else if raw_cmd == "q" {
         let pid = active_pane_id(s)
         let p_tabs = if pid < s.panes.len() { s.panes[pid].tabs.len() } else { 0 }
@@ -209,6 +209,8 @@ pub fn handle_ex_command(
         s.show_sidebar = true
     } else if raw_cmd == "tabo" || raw_cmd == "only" {
         close_other_tabs(mut s)
+    } else if raw_cmd == "update" {
+        ask_updater(mut s)
     } else if raw_cmd == "delete" {
         trash_active_note(mut s, true)
     } else if raw_cmd == "move" {

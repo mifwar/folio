@@ -33,31 +33,6 @@ priv fn graph_node_color(note: Note, p: Palette) -> ui.Color {
     p.lavender
 }
 
-priv fn approx_cos(a: f32) -> f32 {
-    // Wrap to [-pi, pi] then Bhaskara-style polynomial
-    let pi: f32 = 3.14159265
-    let two_pi: f32 = 6.2831853
-    let x = a
-    while x > pi { x = x - two_pi }
-    while x < -pi { x = x + two_pi }
-    let x2 = x * x
-    1.0 - x2 * 0.5 + (x2 * x2) * 0.04166667 - (x2 * x2 * x2) * 0.00138889
-}
-
-priv fn approx_sin(a: f32) -> f32 {
-    approx_cos(a - 1.5707963)
-}
-
-priv fn approx_sqrt(v: f32) -> f32 {
-    if v <= 0.0 { return 0.0 }
-    let x = v
-    let g = if v > 1.0 { v * 0.5 } else { 1.0 }
-    for _ in 0..7 {
-        g = 0.5 * (g + x / g)
-    }
-    g
-}
-
 pub fn compute_graph(notes: [Note], show_orphans: bool, p: Palette) -> GraphState {
     // Map note_idx -> local graph node index (999999 = excluded)
     let n_total = notes.len()
@@ -90,11 +65,11 @@ pub fn compute_graph(notes: [Note], show_orphans: bool, p: Palette) -> GraphStat
         if !show_orphans && deg[i] == 0 { continue }
         note_to_g[i] = idx_in_g
         let angle = idx_in_g.to_f32() * golden
-        let r = 24.0 * approx_sqrt(idx_in_g.to_f32() + 1.0)
+        let r = 24.0 * std.f32.sqrt(idx_in_g.to_f32() + 1.0)
         g_nodes.push(GraphNode {
             note_idx: i,
-            x: r * approx_cos(angle),
-            y: r * approx_sin(angle),
+            x: r * std.f32.cos(angle),
+            y: r * std.f32.sin(angle),
             degree: deg[i],
             color: graph_node_color(notes[i], p),
         })
@@ -173,20 +148,32 @@ pub fn compute_graph(notes: [Note], show_orphans: bool, p: Palette) -> GraphStat
     }
 }
 
-priv fn draw_filled_circle(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, color: ui.Color) {
-    let center = ui.canvas.Pt { x: cx, y: cy }
-    let segs: u64 = 12
-    let step: f32 = 6.2831853 / 12.0
-    for i in 0..segs {
-        let a0 = i.to_f32() * step
-        let a1 = (i + 1).to_f32() * step
-        let p0 = ui.canvas.Pt { x: cx + r * approx_cos(a0), y: cy + r * approx_sin(a0) }
-        let p1 = ui.canvas.Pt { x: cx + r * approx_cos(a1), y: cy + r * approx_sin(a1) }
-        c.tri_solid(center, p0, p1, color, 0)
+/// One canvas draws at most this many strokes; the rest would silently vanish.
+const CANVAS_STROKES: u64 = 256
+
+/// Scale and centre that fit every node into `w` x `h`.
+priv fn fit_graph(nodes: Vec<GraphNode>, w: f32, h: f32) -> (f32, f32, f32) {
+    if nodes.len() == 0 { return (1.0, 0.0, 0.0) }
+    let (x0, x1, y0, y1) = (nodes[0].x, nodes[0].x, nodes[0].y, nodes[0].y)
+    for n in nodes {
+        x0 = std.num.min(x0, n.x)
+        x1 = std.num.max(x1, n.x)
+        y0 = std.num.min(y0, n.y)
+        y1 = std.num.max(y1, n.y)
     }
+    let k = std.num.min((w - 60.0) / (x1 - x0 + 1.0), (h - 60.0) / (y1 - y0 + 1.0))
+    (if k > 2.5 { 2.5 } else if k < 0.1 { 0.1 } else { k }, (x0 + x1) * 0.5, (y0 + y1) * 0.5)
 }
 
-pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette) {
+test "the graph fits its box and is centred" {
+    let nd = GraphNode { note_idx: 0, x: -600.0, y: 0.0, degree: 1, color: ui.Color.clear() }
+    let far = GraphNode { note_idx: 1, x: 1000.0, y: 400.0, degree: 1, color: ui.Color.clear() }
+    let (k, mx, my) = fit_graph([nd, far], 860.0, 660.0)
+    assert(mx == 200.0 && my == 200.0)
+    assert((1000.0 - mx) * k <= 400.0 && k > 0.45)
+}
+
+pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette, w: f32, h: f32) {
     let st_wrap = v.style(ui.Style { bg: .Some(p.base), pad: ui.Insets.all(14.0) })
     let st_hdr = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(16.0, 1) })
     let st_meta = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.5, 0) })
@@ -254,33 +241,41 @@ pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette) {
                         .None
                     }
                 })
-                let nodes_copy = g.nodes.clone()
-                let edges_copy = g.edges.clone()
-                let zoom = g.zoom
-                let px = g.pan_x
-                let py = g.pan_y
-                v.canvas_static("gv_canvas", ui.Size { w: 720.0, h: 640.0 }) { mut c =>
-                    let cx: f32 = 360.0 + px
-                    let cy: f32 = 320.0 + py
-                    let edge_st = ui.canvas.StrokeStyle { ink: edge_col, width: 1.2 }
-                    for ei in 0..edges_copy.len() {
-                        let (a, b) = edges_copy[ei]
-                        if a < nodes_copy.len() && b < nodes_copy.len() {
-                            let pa = ui.canvas.Pt { x: cx + nodes_copy[a].x * zoom, y: cy + nodes_copy[a].y * zoom }
-                            let pb = ui.canvas.Pt { x: cx + nodes_copy[b].x * zoom, y: cy + nodes_copy[b].y * zoom }
-                            c.line(pa, pb, edge_st)
+                let nodes = g.nodes.clone()
+                let edges = g.edges.clone()
+                let (fit, mx, my) = fit_graph(nodes, w, h)
+                let zoom = g.zoom * fit
+                let cx = w * 0.5 + g.pan_x - mx * zoom
+                let cy = h * 0.5 + g.pan_y - my * zoom
+                let size = ui.Size { w: w, h: h }
+                let dot = if zoom > 1.4 { 1.4 } else if zoom < 0.6 { 0.6 } else { zoom }
+                v.stack("gv_layers", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+                    for part in 0..(edges.len() + CANVAS_STROKES - 1) / CANVAS_STROKES {
+                        v.canvas_static("gv_e$part", size) { mut c =>
+                            let edge_st = ui.canvas.StrokeStyle { ink: edge_col, width: 1.2 }
+                            for ei in part * CANVAS_STROKES..std.num.min((part + 1) * CANVAS_STROKES, edges.len()) {
+                                let (a, b) = edges[ei]
+                                let pa = ui.canvas.Pt { x: cx + nodes[a].x * zoom, y: cy + nodes[a].y * zoom }
+                                let pb = ui.canvas.Pt { x: cx + nodes[b].x * zoom, y: cy + nodes[b].y * zoom }
+                                c.line(pa, pb, edge_st)
+                            }
                         }
                     }
-                    for i in 0..nodes_copy.len() {
-                        let nd = nodes_copy[i]
-                        let nx = cx + nd.x * zoom
-                        let ny = cy + nd.y * zoom
-                        let deg_f = nd.degree.to_f32()
-                        let rad = (3.5 + (if deg_f > 12.0 { 12.0 } else { deg_f }) * 0.55) * (if zoom > 1.4 { 1.4 } else if zoom < 0.6 { 0.6 } else { zoom })
-                        draw_filled_circle(mut c, nx, ny, rad, nd.color)
-                        if nd.note_idx == cur_ni {
-                            let ring_st = ui.canvas.StrokeStyle { ink: ring_col, width: 2.0 }
-                            c.arc(ui.canvas.Pt { x: nx, y: ny }, rad + 3.5, 0.0, 6.2831853, ring_st)
+                    // Half the budget per canvas leaves room for the ring around the open note.
+                    let per = CANVAS_STROKES / 2
+                    for part in 0..(nodes.len() + per - 1) / per {
+                        v.canvas_static("gv_n$part", size) { mut c =>
+                            for i in part * per..std.num.min((part + 1) * per, nodes.len()) {
+                                let nd = nodes[i]
+                                let at = ui.canvas.Pt { x: cx + nd.x * zoom, y: cy + nd.y * zoom }
+                                let deg_f = nd.degree.to_f32()
+                                let rad = (3.5 + (if deg_f > 12.0 { 12.0 } else { deg_f }) * 0.55) * dot
+                                // An arc as wide as its radius is a filled, smooth circle.
+                                c.arc(at, rad * 0.5, 0.0, 6.2831853, ui.canvas.StrokeStyle { ink: nd.color, width: rad })
+                                if nd.note_idx == cur_ni {
+                                    c.arc(at, rad + 3.5, 0.0, 6.2831853, ui.canvas.StrokeStyle { ink: ring_col, width: 2.0 })
+                                }
+                            }
                         }
                     }
                 }

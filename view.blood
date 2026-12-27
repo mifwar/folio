@@ -571,7 +571,7 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                         }
                         v.rect("hk_hr", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
                         v.text("hk_s1", "PANES & TABS (TMUX)", st_section)
-                        v.row("hk1", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk1k", "Ctrl+h / Ctrl+l / Tab", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk1v", "Switch pane (Sidebar ↔ Pane 1 ↔ Pane 2 ↔ Inspector)", st_hk_v) }
+                        v.row("hk1", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk1k", "Ctrl+h / Ctrl+l / Tab", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk1v", "Switch pane (Sidebar ↔ Panes, both halves of Split ↔ Inspector)", st_hk_v) }
                         v.row("hk2", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk2k", "⌘D", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk2v", "Toggle 2-pane split (2 independent notes)", st_hk_v) }
                         v.row("hk3", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk3k", "⌘T / ⌘W / H / L", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk3v", "New tab / Close tab / Prev & Next tab", st_hk_v) }
                         v.row("hk4", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk4k", "z / [ / ]", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk4v", "Zen zoom / Toggle Sidebar & Inspector", st_hk_v) }
@@ -579,7 +579,7 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                         v.row("hk5", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5k", "j / k / g / G", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5v", "Move line cursor in Editor (or tree in Sidebar)", st_hk_v) }
                         v.row("hk5b", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5bk", "i / a / Enter / ${s.keys.escape_seq} / Esc", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5bv", "Enter INSERT mode on cursor line / Exit to NORMAL", st_hk_v) }
                         v.row("hk5c", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5ck", "dd / yy / cc / p / u / Space", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5cv", "Delete / Yank / Change line · Paste · Undo · Toggle checkbox", st_hk_v) }
-                        v.row("hk5d", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5dk", ":w / :q / :wq / :<line>", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5dv", "Ex commands (:new, :sp, :vsp, :theme, :keys, :12)", st_hk_v) }
+                        v.row("hk5d", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5dk", ":w / :q / :wq / :<line>", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5dv", "Ex commands (:new, :sp, :vsp, :theme, :keys, :update, :12)", st_hk_v) }
                         v.row("hk6", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk6k", "e / m / ⌘S", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk6v", "Cycle Preview / Split / Edit  ·  Save to disk", st_hk_v) }
                         v.row("hk7r", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk7rk", "⇧⌘R / ⇧⌘M / ⇧⌘⌫", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk7rv", "Rename / Move / Delete this note (to the Trash)", st_hk_v) }
                         v.row("hk7a", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk7ak", "⌘O", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk7av", "Quick switcher: find or create a note  ·  ⇧⌘O open in default app", st_hk_v) }
@@ -593,7 +593,7 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                     }
                 }
             } else if s.show_graph {
-                draw_graph_view(mut v, s, p)
+                draw_graph_view(mut v, s, p, v.width() - sb_w - in_w - 248.0, v.height() - 136.0)
             } else {
                 let can_close = live_pane_ids(s).len() > 1
                 v.row("panes_area", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
@@ -743,6 +743,11 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                     }
                     if !s.status.is_empty() {
                         v.text("st_msg", s.status, st_meta)
+                    }
+                }
+                if !s.update_ready.is_empty() {
+                    v.row("st_upd_w", ui.Box { w: .Hug, align: .Center, style: st_pill_green }) { mut v =>
+                        v.text("st_upd", "Folio ${s.update_ready} ready · quit to update", st_pill_green)
                     }
                 }
                 v.text("st_hints", "j/k line · i/o/cc edit · dd/yy/p · u undo · :w/:q · jk/Esc · ? help", st_meta)
