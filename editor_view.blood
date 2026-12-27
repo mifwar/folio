@@ -161,6 +161,13 @@ priv fn draw_inline_editor(
         pad: ui.Insets.xy(8.0, 2.0),
         font: mono,
     })
+    let st_comment_ln = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        hover_bg: .Some(p.surface0),
+        color: .Some(p.overlay),
+        pad: ui.Insets.xy(8.0, 2.0),
+        font: mono,
+    })
     let st_cur_normal = v.style(ui.Style {
         bg: .Some(p.surface0),
         color: .Some(p.text),
@@ -225,6 +232,8 @@ priv fn draw_inline_editor(
             st_code_ln
         } else if t.starts_with("#") {
             st_hdr
+        } else if t.contains("%%") {
+            st_comment_ln
         } else if t.starts_with("- ") || t.starts_with("* ") {
             st_list
         } else if t == "---" || t.starts_with("tags:") {

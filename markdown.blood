@@ -119,6 +119,32 @@ priv fn has_rich_inline(segs: [InlineSeg]) -> bool {
     false
 }
 
+priv fn strip_obsidian_comments(s: str, mut in_comment: bool) -> str {
+    let out = ""
+    let i: u64 = 0
+    let seg_start: u64 = 0
+    while i < s.len() {
+        if i + 1 < s.len() && s.byte(i) == '%' && s.byte(i + 1) == '%' {
+            if !in_comment {
+                let chunk: str = "${s[seg_start..i]}"
+                out = "$out$chunk"
+                in_comment = true
+            } else {
+                in_comment = false
+                seg_start = i + 2
+            }
+            i += 2
+            continue
+        }
+        i += 1
+    }
+    if !in_comment && seg_start < s.len() {
+        let tail: str = "${s[seg_start..s.len()]}"
+        out = "$out$tail"
+    }
+    out
+}
+
 priv fn is_table_sep(s: str) -> bool {
     if !s.starts_with("|") { return false }
     for i in 0..s.len() {
@@ -258,27 +284,35 @@ pub fn draw_rich_markdown(
     })
 
     let in_code = false
+    let in_comment = false
     let max_lines = if lines.len() > start_idx + 240 { start_idx + 240 } else { lines.len() }
     for i in start_idx..max_lines {
-        let .Some(ln) = lines.get_view(i) else { continue }
+        let .Some(raw_ln) = lines.get_view(i) else { continue }
         let is_editing = allow_inline && (inline_line == .Some(i))
         if is_editing {
             let ni = note_idx
             let li = i
-            v.field("il_${pane_id}_${note_idx}_$i", "", ln, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: st_inline_ed }, { move next =>
+            v.field("il_${pane_id}_${note_idx}_$i", "", raw_ln, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: st_inline_ed }, { move next =>
                 Msg.EditLine { note_idx: ni, line_idx: li, text: move next }
             })
             continue
         }
 
-        let trimmed = ln.trim()
-        if trimmed.starts_with("```") {
+        let raw_trimmed = raw_ln.trim()
+        if raw_trimmed.starts_with("```") {
             in_code = !in_code
+            continue
+        }
+        let had_comment = in_comment || raw_ln.contains("%%")
+        let ln = if in_code { raw_ln.to_owned() } else { strip_obsidian_comments(raw_ln.to_owned(), mut in_comment) }
+        let trimmed = ln.trim()
+        // Hide lines that were commented out with Obsidian %% ... %% (including `- %%...%%` bullets!)
+        if !in_code && had_comment && (trimmed.is_empty() || trimmed == "-" || trimmed == "*" || trimmed == "- [ ]" || trimmed == "- [x]") {
             continue
         }
         let k = "md_${pane_id}_${note_idx}_$i"
         if !query.trim().is_empty() && find_icase(ln, query.trim()).is_some() {
-            draw_highlighted_line(mut v, k, ln.to_owned(), query, if in_code { st_code } else { st_plain }, st_hi)
+            draw_highlighted_line(mut v, k, ln.clone(), query, if in_code { st_code } else { st_plain }, st_hi)
             continue
         }
         if in_code {
@@ -364,7 +398,7 @@ pub fn draw_rich_markdown(
 
         // Bullets / Checklists / Paragraphs with REAL inline Markdown ([[wikilinks]], **bold**, `code`, [links](url))
         let prefix = ""
-        let content = ln.to_owned()
+        let content = ln.clone()
         let is_done = false
         if trimmed.starts_with("- [x] ") || trimmed.starts_with("- [X] ") {
             prefix = "✓"
@@ -408,4 +442,18 @@ pub fn draw_rich_markdown(
     if allow_inline {
         v.button_styled("il_add_${pane_id}_$note_idx", "+ new line", st_add, Msg.AppendLine { note_idx: note_idx })
     }
+}
+
+test "obsidian %% comments stripped in preview" {
+    let ic = false
+    assert(strip_obsidian_comments("- %%[[Books/Atomic Habits.md]]%%", mut ic).trim() == "-")
+    assert(!ic)
+    assert(strip_obsidian_comments("hello %%secret%% world", mut ic) == "hello  world")
+    assert(!ic)
+    assert(strip_obsidian_comments("start %%hidden", mut ic) == "start ")
+    assert(ic)
+    assert(strip_obsidian_comments("still hidden", mut ic) == "")
+    assert(ic)
+    assert(strip_obsidian_comments("end%% visible", mut ic) == " visible")
+    assert(!ic)
 }
