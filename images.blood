@@ -1,8 +1,12 @@
 namespace folio
 
-// Pictures in notes: `![[name.png]]`, `![[name.png|300]]` or `![](folder/name.png)` alone on a line.
+// Pictures in notes: `![[name.png]]`, `![[name.png|300]]`, `![](folder/name.png)` or `![](https://…)`.
 
 pub extern service Pictures {
+    /// Lets images be dropped on the window. Call until it exists; later calls do nothing.
+    fn init() = "folio_pictures_init"
+    /// Saves the next dropped image, as `paste` does with the copied one.
+    fn drop(root: [u8], dir: [u8], mut name: [u8]) -> std.ffi.CSize = "folio_drop_image"
     fn paste(root: [u8], dir: [u8], mut name: [u8]) -> std.ffi.CSize = "folio_paste_image"
     fn load(root: [u8], dir: [u8], target: [u8], mut rgba: [u8], mut size: [u32]) -> u32 = "folio_load_image"
 }
@@ -12,7 +16,7 @@ const PIC_SIDE: u64 = 1600
 /// Pictures held at once; past this, those not on screen are let go.
 const PIC_KEEP: u64 = 24
 
-/// An uploaded picture and its own size. `id` is none when the file is missing or unreadable.
+/// An uploaded picture and its own size, or the size to draw it at. `id` is none when the file is missing or unreadable.
 @derive(Copy)
 pub struct Pic {
     pub id: ui.ImageId
@@ -20,39 +24,70 @@ pub struct Pic {
     pub h: f32
 }
 
-/// A line that is only a picture: its target, and the width asked for or 0.
-pub fn embed_of(line: str) -> Option<(str, f32)> {
-    let t = line.trim()
-    let target = ""
-    let wide: f32 = 0.0
-    if t.starts_with("![[") && t.ends_with("]]") && t.len() > 5 {
-        let inner = t[3..t.len() - 2]
-        let bar = inner.len()
-        for i in 0..inner.len() { if inner.byte(i) == '|' { bar = i; break } }
-        target = inner[0..bar].trim().clone()
-        if bar < inner.len() {
-            let n: u64 = 0
-            // `300` or `300x200`
-            for i in bar + 1..inner.len() {
-                let b = inner.byte(i)
-                if b < '0' || b > '9' || n > 9999 { break }
-                n = n * 10 + (b - '0').to_u64()
-            }
-            wide = n.to_f32()
+/// The picture embed starting at `s[i]`, and where it ends. The span is the name or description;
+/// `la..lb` is the target.
+pub fn embed_at(s: str, i: u64, to: u64) -> Option<(Span, u64)> {
+    if i + 2 < to && s.byte(i + 1) == '[' && s.byte(i + 2) == '[' {
+        let end = find_in(s, "]]", i + 3, to)
+        let bar = find_in(s, "|", i + 3, end)
+        if end == to || !is_picture(s[i + 3..bar].trim()) { return .None }
+        return .Some((Span { a: base_name(s, i + 3, bar), b: bar, kind: .Pic, la: i + 3, lb: bar }, end + 2))
+    }
+    if i + 1 >= to || s.byte(i + 1) != '[' { return .None }
+    let alt = find_in(s, "]", i + 2, to)
+    if alt + 1 >= to || s.byte(alt + 1) != '(' { return .None }
+    let la = alt + 2
+    let end = close_paren(s, la, to)
+    if end == to { return .None }
+    // `![](a.png "title")`
+    let lb = find_in(s, " \"", la, end)
+    let target = s[la..lb].trim()
+    if target.is_empty() || !(target.starts_with("https://") || (is_picture(target) && !target.contains("://"))) { return .None }
+    let name = if alt > i + 2 { (i + 2, alt) } else { (la, lb) }
+    .Some((Span { a: name.0, b: name.1, kind: .Pic, la: la, lb: lb }, end + 1))
+}
+
+/// Width asked for with `|300` or `|300x200` at the end of the name or description, or 0.
+priv fn asked_width(s: str, sp: Span) -> f32 {
+    let to = if s.byte(sp.lb) == '|' { find_in(s, "]]", sp.lb, s.len()) } else { sp.b }
+    let from = to
+    for i in sp.a..to { if s.byte(i) == '|' { from = i + 1 } }
+    let n: u64 = 0
+    for i in from..to {
+        let b = s.byte(i)
+        if b < '0' || b > '9' || n > 9999 { break }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    n.to_f32()
+}
+
+/// The picture a span shows, sized to fit in `room`. None until it is loaded.
+pub fn pic_for(s: str, sp: Span, pics: Map<str, Pic>, room: f32) -> Option<Pic> {
+    if sp.kind != .Pic { return .None }
+    let .Some(p) = pics.get_cloned(s[sp.la..sp.lb].trim()) else { return .None }
+    let asked = asked_width(s, sp)
+    let want = if asked > 0.0 { asked } else { p.w }
+    let w = if want > room { room } else { want }
+    .Some(Pic { id: p.id, w: w, h: w * p.h / p.w })
+}
+
+/// Targets of the pictures in a note, leaving out code and comments.
+priv fn pic_targets(lines: Vec<str>, ctx: Vec<LineCtx>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        let s = lines[i]
+        if ctx[i].zone != .Text || !s.contains("![") { continue }
+        let comment = ctx[i].comment
+        for sp in inline_spans(s, 0, s.len(), mut comment) {
+            if sp.kind == .Pic { out.push("${s[sp.la..sp.lb].trim()}") }
         }
-    } else if t.starts_with("![") && t.ends_with(")") {
-        let at: u64 = 2
-        while at + 1 < t.len() && !(t.byte(at) == ']' && t.byte(at + 1) == '(') { at += 1 }
-        if at + 2 >= t.len() { return .None }
-        target = t[at + 2..t.len() - 1].trim().clone()
-    } else { return .None }
-    if target.contains("://") || target.contains("[[") || target.contains("](") || !is_picture(target) { return .None }
-    .Some((target, wide))
+    }
+    out
 }
 
 pub fn is_picture(name: str) -> bool {
     let low = name.lower()
-    for e in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"] { if low.ends_with(e) { return true } }
+    for e in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".svg"] { if low.ends_with(e) { return true } }
     false
 }
 
@@ -65,15 +100,12 @@ priv fn dir_of(rel: str) -> str {
 /// The same target can mean another file from another folder.
 priv fn pic_key(rel: str, target: str) -> str { "${dir_of(rel)}|$target" }
 
-/// Sizes of the pictures a note can show now, by target.
-pub fn note_pics(s: App, ni: u64) -> Map<str, Pic> {
+/// Pictures a note can show now, by target.
+pub fn note_pics(s: App, ni: u64, lines: Vec<str>, ctx: Vec<LineCtx>) -> Map<str, Pic> {
     let out: Map<str, Pic> = Map.new()
-    if ni >= s.vault.notes.len() || !s.vault.notes[ni].body.contains("![") { return out }
-    for l in s.vault.notes[ni].body.split("\n") {
-        if embed_of(l) is .Some(e) {
-            if s.pics.get_cloned(pic_key(s.vault.notes[ni].rel_path, e.0)) is .Some(p) {
-                if !p.id.is_none() { let _ = out.insert(e.0.clone(), p) }
-            }
+    for t in pic_targets(lines, ctx) {
+        if s.pics.get_cloned(pic_key(s.vault.notes[ni].rel_path, t)) is .Some(p) {
+            if !p.id.is_none() { let _ = out.insert(t.clone(), p) }
         }
     }
     out
@@ -89,16 +121,15 @@ pub fn load_pics(mut s: App, mut win: ui.Window) -> bool needs { Pictures, ui.Wi
         if ni >= s.vault.notes.len() || !s.vault.notes[ni].body.contains("![") { continue }
         let rel = s.vault.notes[ni].rel_path.clone()
         let lines = split_lines_exact(s.vault.notes[ni].body)
-        for l in lines {
-            let .Some(e) = embed_of(l) else { continue }
-            let key = pic_key(rel, e.0)
+        for t in pic_targets(lines, line_contexts(lines)) {
+            let key = pic_key(rel, t)
             let _ = need.insert(key.clone())
             if s.pics.contains(key) { continue }
             let rgba = Vec.filled<u8>(PIC_SIDE * PIC_SIDE * 4, 0u8)
             let size = Vec.filled<u32>(4, 0u32)
             let dir: str = "${s.vault.root}/${dir_of(rel)}"
             let pic = Pic { id: ui.ImageId.none(), w: 0.0, h: 0.0 }
-            if Pictures.load(std.bytes.of_str(s.vault.root), std.bytes.of_str(dir), std.bytes.of_str(e.0), mut rgba, mut size) == 1u32 {
+            if Pictures.load(std.bytes.of_str(s.vault.root), std.bytes.of_str(dir), std.bytes.of_str(t), mut rgba, mut size) == 1u32 {
                 let w = size[0].to_u64()
                 let h = size[1].to_u64()
                 pic.id = win.upload_image(rgba[0..w * h * 4], w, h)
@@ -117,21 +148,23 @@ pub fn load_pics(mut s: App, mut win: ui.Window) -> bool needs { Pictures, ui.Wi
     fresh
 }
 
-/// Looks again for pictures that were missing: sync can bring a note before its image.
+/// Looks again for pictures that were missing: sync can bring a note before its image, and one
+/// from the web is still on its way.
 pub fn retry_pics(mut s: App) {
     let gone: Vec<str> = []
     for (k, p) in s.pics.entries() { if p.id.is_none() { gone.push(k.clone()) } }
     for k in gone { let _ = s.pics.remove(k) }
 }
 
-/// Saves a copied image into the notes folder and puts it on a line of its own at the caret.
-/// False when the clipboard holds no image.
-pub fn paste_picture(mut s: App) -> bool needs { Pictures } {
+/// Saves the copied image, or the next `dropped` one, into the notes folder and puts it on a line
+/// of its own at the caret. False when there is none.
+pub fn paste_picture(mut s: App, dropped: bool) -> bool needs { Pictures } {
     let ni = active_note_idx(s)
     if ni >= s.vault.notes.len() { return false }
     let name = Vec.filled<u8>(1024, 0u8)
     let dir: str = "${s.vault.root}/${dir_of(s.vault.notes[ni].rel_path)}"
-    let n = Pictures.paste(std.bytes.of_str(s.vault.root), std.bytes.of_str(dir), mut name).to_u64()
+    let root = std.bytes.of_str(s.vault.root)
+    let n = (if dropped { Pictures.drop(root, std.bytes.of_str(dir), mut name) } else { Pictures.paste(root, std.bytes.of_str(dir), mut name) }).to_u64()
     if n == 0 { return false }
     if n == 1 {
         s.status = "could not save the image in ${s.vault.root}"
@@ -150,12 +183,23 @@ pub fn paste_picture(mut s: App) -> bool needs { Pictures } {
     true
 }
 
-test "a picture alone on a line is found, with its width" {
-    assert(embed_of("  ![[a b.PNG|300x200]] ") == .Some(("a b.PNG", 300.0)))
-    assert(embed_of("![[a.png]]") == .Some(("a.png", 0.0)))
-    assert(embed_of("![x](img/a%20b.jpg)") == .Some(("img/a%20b.jpg", 0.0)))
-    assert(extract_wikilinks("![[a.png]] [[b]] ![[c]]") == ["b", "c"])
-    for no in ["![[a note]]", "[[a.png]]", "see ![[a.png]]", "![](https://x.y/a.png)", "![[a.png]] ![[b.png]]", "![[]]", "!["] {
-        assert(embed_of(no) is .None)
+priv fn found_pics(s: str) -> Vec<(str, f32)> {
+    let out: Vec<(str, f32)> = []
+    let comment = false
+    for sp in inline_spans(s, 0, s.len(), mut comment) {
+        if sp.kind == .Pic { out.push(("${s[sp.la..sp.lb].trim()}", asked_width(s, sp))) }
     }
+    out
+}
+
+test "pictures are found anywhere in a line, with their widths" {
+    assert(found_pics("  ![[x/a b.PNG|300x200]] ") == [("x/a b.PNG", 300.0)])
+    assert(found_pics("see ![[a.svg]], **![x|40](img/a%20(1).jpg)** and ![[b.png|alt]]") == [("a.svg", 0.0), ("img/a%20(1).jpg", 40.0), ("b.png", 0.0)])
+    assert(found_pics("![](https://x.y/badge?a=1 \"t\")![|20](https://x.y/z)") == [("https://x.y/badge?a=1", 0.0), ("https://x.y/z", 20.0)])
+    assert(extract_wikilinks("![[a.png]] [[b]] ![[c]]") == ["b", "c"])
+    for no in ["![[a note]]", "[[a.png]]", "`![[a.png]]`", "%%![[a.png]]%%", "![](http://x.y/a.png)", "![](file:///a.png)", "![[]]", "![", "![]()", "!", "![a](b.png", "![[a.png"] {
+        assert(found_pics(no).is_empty())
+    }
+    let lines = split_lines_exact("```\n![[a.png]]\n```\n%%\n![[b.png]]\n%%\n![[c.png]]")
+    assert(pic_targets(lines, line_contexts(lines)) == ["c.png"])
 }

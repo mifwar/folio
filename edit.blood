@@ -36,6 +36,8 @@ pub enum EdAct {
     Grab { line: u64, col: u64, target: str, x: f32, y: f32 }
     Release
     Drop
+    /// Images were dropped on this line.
+    DropPics { line: u64 }
     Insert { text: str }
     Op { op: EdOp, ext: bool }
     Toggle { line: u64 }
@@ -226,7 +228,7 @@ pub fn run_op(mut s: App, op: EdOp, ext: bool) needs { std.sys.Process, Pictures
             }
         }
         .Paste => {
-            if paste_picture(mut s) { return }
+            if paste_picture(mut s, false) { return }
             if clipboard_paste() is .Some(t) {
                 s.undo_open = false
                 let r = picked ?? (at, at)
@@ -392,6 +394,10 @@ pub fn apply_ed(mut s: App, pane: u64, right: bool, top: f32, move act: EdAct, m
             s.drag = .None
             s.grab = .None
             s.grab_link = ""
+        }
+        .DropPics { line } => {
+            caret_to(mut s, line, split_lines_exact(s.vault.notes[ni].body)[line].len(), false)
+            while paste_picture(mut s, true) {}
         }
         .Insert { text } => {
             let body = s.vault.notes[ni].body.clone()

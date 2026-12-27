@@ -27,7 +27,9 @@ priv fn exact_x(mut v: ui.View<Msg>, s: str, lay: LineLay, row: u64, col: u64) -
         any = true
         x += f.lead
         let stop = if col < f.span.b { if col > f.span.a { col } else { f.span.a } } else { f.span.b }
-        if f.span.kind == .Space {
+        if f.pic is .Some(p) {
+            if stop > f.span.a { x += p.w }
+        } else if f.span.kind == .Space {
             for i in f.span.a..stop { x += hang_unit(s, i) }
         } else if stop > f.span.a {
             x += v.measure_text(s[f.span.a..stop], slot_font(slot_for(lay.kind, f.span.kind)))
@@ -77,9 +79,9 @@ pub fn draw_doc(
 ) {
     let pane = s.panes[pid]
     let ni = pane_note_idx(pane)
-    let m = Metrics { w: widths.w.clone(), pics: note_pics(s, ni) }
     let lines = split_lines_exact(s.vault.notes[ni].body)
     let ctx = line_contexts(lines)
+    let m = Metrics { w: widths.w.clone(), pics: note_pics(s, ni, lines, ctx) }
     let has_caret = pane.view_mode != .Split || pane.right == right
     let focused = has_caret && s.focus == .Editor && s.active_pane == pid
     let cur_line = if s.editor_line < lines.len() { s.editor_line } else { lines.len() - 1 }
@@ -106,7 +108,7 @@ pub fn draw_doc(
         top = lays[k].y
     }
     if focused && pane.follow {
-        let lay_y = lays[cur_line].y + lays[cur_line].pad + row_of(lays[cur_line], cur_col).to_f32() * lays[cur_line].row_h
+        let lay_y = lays[cur_line].y + lays[cur_line].tops[row_of(lays[cur_line], cur_col)]
         let row_h = lays[cur_line].row_h
         if lay_y - 24.0 < top { top = lay_y - 24.0 }
         if lay_y + row_h + 24.0 > top + vh { top = lay_y + row_h + 24.0 - vh }
@@ -183,9 +185,8 @@ pub fn draw_doc(
                         let box_style = if is_table && picked { st_cell_sel } else if lay.kind == .TableHead { st_cell_hdr } else if is_table { st_cell } else { line_bg }
                         v.col("c$c", ui.Box { w: .Fixed { pt: lay.cell_w }, h: .Fixed { pt: lay.h }, gap: 0.0, style: box_style }) { mut v =>
                             if lay.pad > 0.0 { v.spacer("pt", .Fixed { pt: 1.0 }, .Fixed { pt: lay.pad }) }
-                            let rows = if is_table { ((lay.h - lay.pad * 2.0) / lay.row_h + 0.5).to_u64() } else if lay.kind == .Image { 0 } else { lay.starts.len() }
-                            for r in 0..rows {
-                                v.stack("r$r", ui.Box { w: .Fill, h: .Fixed { pt: lay.row_h } }) { mut v =>
+                            for r in 0..lay.tops.len() - 1 {
+                                v.stack("r$r", ui.Box { w: .Fill, h: .Fixed { pt: lay.tops[r + 1] - lay.tops[r] } }) { mut v =>
                                     // Layer 1: search hits, then selection, behind the text.
                                     if !is_table {
                                         let r_a = lay.starts[r]
@@ -214,6 +215,10 @@ pub fn draw_doc(
                                             }
                                             first_frag = false
                                             if lead > 0.0 { v.spacer("s$fi", .Fixed { pt: lead }, .Fixed { pt: 1.0 }) }
+                                            if f.pic is .Some(pic) {
+                                                v.image("f$fi", ui.Size { w: pic.w, h: pic.h }, pic.id)
+                                                continue
+                                            }
                                             if f.span.kind == .Space {
                                                 let sw: f32 = 0.0
                                                 for b in f.span.a..f.span.b { sw += hang_unit(ln, b) }
@@ -268,9 +273,10 @@ pub fn draw_doc(
                                     }
                                 }
                             }
-                            if lay.pic is .Some(id) {
-                                v.row("pic", ui.Box { w: .Fill, h: .Fixed { pt: lay.pic_h }, gap: 0.0 }) { mut v =>
-                                    v.image("img", ui.Size { w: lay.pic_w, h: lay.pic_h }, id)
+                            for k in 0..lay.under.len() {
+                                let pic = lay.under[k]
+                                v.row("pic$k", ui.Box { w: .Fill, h: .Fixed { pt: pic.h + 12.0 }, gap: 0.0, align: .Center }) { mut v =>
+                                    v.image("img", ui.Size { w: pic.w, h: pic.h }, pic.id)
                                 }
                             }
                         }
@@ -294,7 +300,7 @@ pub fn draw_doc(
     {
         let c_lay = lays[cur_line]
         let c_row = row_of(c_lay, cur_col)
-        let cy = c_lay.y + c_lay.pad + c_row.to_f32() * c_lay.row_h - top
+        let cy = c_lay.y + c_lay.tops[c_row] - top
         let cx = if typing { left + exact_x(mut v, lines[cur_line], c_lay, c_row, cur_col) } else { 0.0 }
         // No list inside code, where `[[` is not a link.
         let found: Vec<u64> = if typing && ctx[cur_line].zone != .Code { link_matches(s) } else { [] }
@@ -357,14 +363,15 @@ pub fn draw_doc(
                 while li + 1 < lays.len() && lays[li + 1].y <= y { li += 1 }
                 let lay = lays[li]
                 let x = e.x - left
+                // Images dropped on the window arrive as this click; see native/images.m.
+                if e.mods.cmd && e.mods.opt && e.mods.shift {
+                    return .Send(Msg.Ed { pane: pid, right: right, top: top, act: .DropPics { line: li } })
+                }
                 if y > total {
                     let z = lines.len() - 1
                     return .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Press { line: z, col: lines[z].len(), ext: e.mods.shift, x: e.x, y: e.y } })
                 }
-                let ry = (y - lay.y - lay.pad) / lay.row_h
-                let row = if ry < 0.0 { 0u64 } else { ry.to_u64() }
-                let rows = if lay.cells > 1 { row + 1 } else { lay.starts.len() }
-                let r = if row < rows { row } else { rows - 1 }
+                let r = row_at(lay, y - lay.y)
                 let cell = if lay.cells > 1 && x > 0.0 { std.num.min((x / lay.cell_w).to_u64(), lay.cells - 1) } else { 0u64 }
                 let shown_active = focused && li == cur_line
                 if !shown_active && (lay.kind == .TaskOpen || lay.kind == .TaskDone) && r == 0 && x >= lay.indent && x < lay.hang - 4.0 {
@@ -389,9 +396,7 @@ pub fn draw_doc(
                 let li: u64 = 0
                 while li + 1 < lays.len() && lays[li + 1].y <= y { li += 1 }
                 let lay = lays[li]
-                let ry = (y - lay.y - lay.pad) / lay.row_h
-                let row = if ry < 0.0 { 0u64 } else { ry.to_u64() }
-                let r = if lay.cells > 1 || row < lay.starts.len() { row } else { lay.starts.len() - 1 }
+                let r = row_at(lay, y - lay.y)
                 let x = e.x - left
                 let cell = if lay.cells > 1 && x > 0.0 { std.num.min((x / lay.cell_w).to_u64(), lay.cells - 1) } else { 0u64 }
                 let hit = hit_row(lines[li], lay, cell, r, x - cell.to_f32() * lay.cell_w, m)
