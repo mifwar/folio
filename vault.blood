@@ -317,7 +317,7 @@ pub fn load_vault(root: str) -> Vault needs { std.sys.Fs, std.tasks.Tasks } {
     let notes = move loaded
     notes.sort_by { a, b => cmp_str_asc(a.rel_path, b.rel_path) }
 
-    for i in 0..notes.len() { add_backlinks(mut notes, i) }
+    all_backlinks(mut notes)
 
     Vault { root: root.clone(), notes: move notes }
 }

@@ -47,6 +47,12 @@ pub fn add_backlinks(mut notes: Vec<Note>, src: u64) {
     }
 }
 
+/// Works out every note's backlinks from scratch.
+pub fn all_backlinks(mut notes: Vec<Note>) {
+    for i in 0..notes.len() { notes[i].backlinks = [] }
+    for i in 0..notes.len() { add_backlinks(mut notes, i) }
+}
+
 /// Reads the links and tags of an edited note again, keeping everyone's backlinks right.
 pub fn refresh_links(mut notes: Vec<Note>, src: u64) {
     let parts = split_frontmatter(notes[src].body)
@@ -87,12 +93,15 @@ pub fn link_hits(notes: [Note], idx: u64, target: str) -> LinkHit {
     if whole { .No } else if more { .Unsure } else { .Yes }
 }
 
-/// `body` with every link to `notes[idx]` pointing at its new title in the same folder, and how
-/// many links were changed and how many were left because their name is shared. Code is skipped.
-pub fn relink(body: str, notes: [Note], idx: u64, new_title: str) -> (str, u64, u64) {
+/// `body` with every link to `notes[idx]` pointing at its new place `new_rel`, how many links were
+/// changed, and how many were left because their name is shared. Code is skipped.
+pub fn relink(body: str, notes: [Note], idx: u64, new_rel: str) -> (str, u64, u64) {
+    let new_title = title_from_rel(new_rel)
+    let dir = dir_of_rel(new_rel)
+    let path: str = "${new_rel[0..new_rel.len() - 3]}"
+    let moved = dir != dir_of_rel(notes[idx].rel_path)
     let clash = false
     for i in 0..notes.len() { if i != idx && eq_icase(notes[i].title, new_title) { clash = true } }
-    let dir = dir_of_rel(notes[idx].rel_path)
     let old = notes[idx].title
     let done: u64 = 0
     let unsure: u64 = 0
@@ -125,18 +134,19 @@ pub fn relink(body: str, notes: [Note], idx: u64, new_title: str) -> (str, u64, 
             if hit == .Unsure { unsure += 1 }
             if hit != .Yes { continue }
             let name = link_name(raw)
-            let folder = dir_of_rel(name)
             let tail = if raw.trim().ends_with("\\") { "\\" } else { "" }
             let ext = if raw.trim().ends_with(".md") || raw.trim().ends_with(".md\\") { ".md" } else { "" }
-            let bare = folder.is_empty() && !name.contains("/")
+            let bare = !name.contains("/")
             // A plain name that another note already has would open that one: add the folder.
             let full = bare && clash && !dir.is_empty()
-            let to = if full { "$dir/$new_title" } else if bare { new_title.clone() } else { "$folder/$new_title" }
+            let to = if full || (!bare && moved) { path.clone() } else if bare { new_title.clone() } else { "${dir_of_rel(name)}/$new_title" }
             let label = if bar < close {
                 // Text that merely repeated the old name follows it; any other text is the user's.
                 if ln[bar + 1..close] == old { "|$new_title" } else { "${ln[bar..close]}" }
             } else if full { "|$new_title" } else { "" }
-            made = "$made${ln[from..a]}$to$ext${ln[b..bar]}$tail$label"
+            let link = "$to$ext${ln[b..bar]}$tail$label"
+            if ln[a..close] == link { continue }
+            made = "$made${ln[from..a]}$link"
             from = close
             done += 1
         }
@@ -145,9 +155,9 @@ pub fn relink(body: str, notes: [Note], idx: u64, new_title: str) -> (str, u64, 
     (std.text.join(out, "\n"), done, unsure)
 }
 
-/// Text shown after a rename: what happened to the links in the rest of the vault.
-priv fn rename_report(title: str, links: u64, notes: u64, unsure: u64, failed: u64) -> str {
-    let m = "renamed to $title"
+/// Text shown after a rename or move: what happened to the links in the rest of the vault.
+priv fn relink_report(what: str, links: u64, notes: u64, unsure: u64, failed: u64) -> str {
+    let m = what.clone()
     if links > 0 { m = "$m  ·  $links link(s) updated in $notes note(s)" }
     if unsure > 0 { m = "$m  ·  $unsure left: name shared with another note" }
     if failed > 0 { m = "$m  ·  $failed note(s) not saved yet" }
@@ -163,6 +173,24 @@ pub fn rename_active_note(mut s: App, new_title_raw: str) needs { std.sys.Fs } {
         s.status = "cannot rename: that name has characters links or files cannot use"
         return
     }
+    let dir = dir_of_rel(s.vault.notes[ni].rel_path)
+    relocate(mut s, ni, if dir.is_empty() { "$new_title.md" } else { "$dir/$new_title.md" }, "renamed to $new_title")
+}
+
+/// Moves the open note into folder `dir` ("" is the top of the vault), creating it if needed.
+pub fn move_active_note(mut s: App, dir: str) needs { std.sys.Fs } {
+    let ni = active_note_idx(s)
+    if ni >= s.vault.notes.len() { return }
+    let title = s.vault.notes[ni].title.clone()
+    if dir == dir_of_rel(s.vault.notes[ni].rel_path) {
+        s.status = "\"$title\" is already there"
+        return
+    }
+    relocate(mut s, ni, if dir.is_empty() { "$title.md" } else { "$dir/$title.md" }, "moved to ${folder_label(dir)}")
+}
+
+/// Gives a note a new path on disk and points every link at it. Never replaces another file.
+priv fn relocate(mut s: App, ni: u64, new_rel: str, what: str) needs { std.sys.Fs } {
     if s.dirty_notes.contains(ni) && !save_note(mut s, ni, false) { return }
     // Links may have been added elsewhere since the vault was read.
     for i in 0..s.vault.notes.len() {
@@ -174,39 +202,41 @@ pub fn rename_active_note(mut s: App, new_title_raw: str) needs { std.sys.Fs } {
             if s.undo_note == i { s.undo_stack = [] }
         }
     }
+    let new_title = title_from_rel(new_rel)
+    let retitled = new_title != s.vault.notes[ni].title
     let changed: Vec<(u64, str)> = []
     let links: u64 = 0
     let unsure: u64 = 0
     for i in 0..s.vault.notes.len() {
         if !s.vault.notes[i].body.contains("[[") { continue }
-        let r = relink(s.vault.notes[i].body, s.vault.notes.view_of(), ni, new_title)
+        let r = relink(s.vault.notes[i].body, s.vault.notes.view_of(), ni, new_rel)
         links += r.1
-        unsure += r.2
+        if retitled { unsure += r.2 }
         if r.1 > 0 { changed.push((i, r.0.clone())) }
     }
 
     let old_abs = s.vault.notes[ni].abs_path.clone()
-    let old_rel = s.vault.notes[ni].rel_path.clone()
-    let dir = dir_of_rel(old_rel)
-    let new_rel = if dir.is_empty() { "$new_title.md" } else { "$dir/$new_title.md" }
     let new_abs = "${s.vault.root}/$new_rel"
     let ok = try {
         // The disk ignores case, so changing only the case finds the note itself.
-        if !eq_icase(old_rel, new_rel) && std.sys.Fs.exists(new_abs)? {
-            s.status = "\"$new_title\" already exists here, not renamed"
+        if !eq_icase(s.vault.notes[ni].rel_path, new_rel) && std.sys.Fs.exists(new_abs)? {
+            s.status = "\"$new_title\" already exists there, nothing changed"
             return
         }
+        let dir = dir_of_rel(new_rel)
+        if !dir.is_empty() { std.sys.Fs.make_dir_all("${s.vault.root}/$dir")? }
         std.sys.Fs.rename(old_abs, new_abs)?
         true
     } catch {
         std.sys.IoError { .. } => false
     }
     if !ok {
-        s.status = "rename failed"
+        s.status = "could not change the file on disk, nothing changed"
         return
     }
-    s.vault.notes[ni].title = new_title.clone()
-    s.vault.notes[ni].rel_path = move new_rel
+    s.vault.notes[ni].title = move new_title
+    s.vault.notes[ni].folder = top_folder(new_rel)
+    s.vault.notes[ni].rel_path = new_rel.clone()
     s.vault.notes[ni].abs_path = move new_abs
 
     let failed: u64 = 0
@@ -217,8 +247,111 @@ pub fn rename_active_note(mut s: App, new_title_raw: str) needs { std.sys.Fs } {
         let _ = s.dirty_notes.insert(c.0)
         if !save_note(mut s, c.0, false) { failed += 1 }
     }
+
+    // The file tree relies on notes being in path order.
+    let rels: Vec<str> = []
+    for n in s.vault.notes { rels.push(n.rel_path.clone()) }
+    s.vault.notes.sort_by { a, b => cmp_str_asc(a.rel_path, b.rel_path) }
+    let at: Map<str, u64> = Map.new()
+    for i in 0..s.vault.notes.len() { at.insert(s.vault.notes[i].rel_path.clone(), i) }
+    let map: Vec<u64> = []
+    for r in rels { map.push(at.get_cloned(r) ?? 0) }
+    renumber(mut s, map)
+    all_backlinks(mut s.vault.notes)
     clamp_caret(mut s)
-    s.status = rename_report(new_title, links, changed.len(), unsure, failed)
+    s.status = relink_report(what, links, changed.len(), unsure, failed)
+}
+
+/// Asks once, then moves the open note's file to the macOS Trash. `sure`: do not ask.
+pub fn trash_active_note(mut s: App, sure: bool) needs { std.sys.Fs, std.sys.Process } {
+    let ni = active_note_idx(s)
+    if ni >= s.vault.notes.len() { return }
+    let title = s.vault.notes[ni].title.clone()
+    if s.vault.notes.len() < 2 {
+        s.status = "cannot delete the only note"
+        return
+    }
+    let n = s.vault.notes[ni].backlinks.len()
+    let linked = if n > 0 { "  ·  $n note(s) link to it" } else { "" }
+    if !sure && s.trash_ask != s.vault.notes[ni].rel_path {
+        s.trash_ask = s.vault.notes[ni].rel_path.clone()
+        s.status = "press ⇧⌘⌫ again to move \"$title\" to the Trash$linked"
+        return
+    }
+    s.trash_ask = ""
+    // The Trash should get the latest text. A conflict stops here, for the user to settle first.
+    if s.dirty_notes.contains(ni) && !save_note(mut s, ni, false) { return }
+    let path = s.vault.notes[ni].abs_path.clone()
+    let cmd = std.sys.command("/usr/bin/trash")
+    std.sys.arg(mut cmd, path)
+    let ok = try {
+        let _ = std.sys.Process.run(cmd)?
+        !std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false
+        std.sys.Nonzero { .. } => false
+    }
+    if !ok {
+        s.status = "could not move \"$title\" to the Trash, nothing deleted"
+        return
+    }
+    drop_note(mut s, ni)
+    s.status = "moved \"$title\" to the Trash$linked"
+}
+
+/// Forgets note `ni`, whose file is gone. Its tabs close; a pane with no other tab shows the note
+/// open before it.
+priv fn drop_note(mut s: App, ni: u64) {
+    let next = find_note_by_title(s.vault.notes.view_of(), "Home") ?? 0
+    if next == ni { next = if ni == 0 { 1 } else { 0 } }
+    for r in s.recent { if r != ni { next = r } }
+    for pi in 0..s.panes.len() {
+        for k in 0..s.panes[pi].tabs.len() {
+            let ti = s.panes[pi].tabs.len() - 1 - k
+            if s.panes[pi].tabs[ti] == ni && s.panes[pi].tabs.len() > 1 {
+                close_tab_in_pane(mut s.panes[pi], ti)
+                break
+            }
+        }
+    }
+    let map: Vec<u64> = []
+    let left: Vec<Note> = []
+    for i in 0..s.vault.notes.len() {
+        map.push(if i <= ni { i } else { i - 1 })
+        if i != ni { left.push(s.vault.notes[i].clone()) }
+    }
+    map[ni] = if next < ni { next } else { next - 1 }
+    let _ = s.dirty_notes.remove(ni)
+    let _ = s.conflicts.remove(ni)
+    s.recent.retain { r => r != ni }
+    if s.undo_note == ni { s.undo_stack = [] }
+    s.vault.notes = move left
+    renumber(mut s, map)
+    all_backlinks(mut s.vault.notes)
+    s.vim_insert = false
+    clamp_caret(mut s)
+}
+
+/// Points everything that remembers a note by number at its new number.
+pub fn renumber(mut s: App, map: Vec<u64>) {
+    for pi in 0..s.panes.len() {
+        for ti in 0..s.panes[pi].tabs.len() { s.panes[pi].tabs[ti] = new_index(map, s.panes[pi].tabs[ti]) }
+    }
+    for i in 0..s.history.len() { s.history[i] = new_index(map, s.history[i]) }
+    for i in 0..s.recent.len() { s.recent[i] = new_index(map, s.recent[i]) }
+    s.undo_note = new_index(map, s.undo_note)
+    let dirty: Set<u64> = Set.new()
+    let conflicts: Set<u64> = Set.new()
+    for i in 0..map.len() {
+        if s.dirty_notes.contains(i) { let _ = dirty.insert(map[i]) }
+        if s.conflicts.contains(i) { let _ = conflicts.insert(map[i]) }
+    }
+    s.dirty_notes = move dirty
+    s.conflicts = move conflicts
+}
+
+priv fn new_index(map: Vec<u64>, old: u64) -> u64 {
+    if old < map.len() { map[old] } else { 0 }
 }
 
 priv fn link_vault(rels: Vec<str>) -> Vec<Note> {
@@ -234,17 +367,17 @@ priv fn link_vault(rels: Vec<str>) -> Vec<Note> {
 test "renaming rewrites every form of link to that note only" {
     let ns = link_vault(["01 Project/Zen/Plan.md", "Home.md", "01 Project/Zen/Planner.md"])
     let same = "[[Planner]] `[[Plan]]` [[Zen]] [[n/Plan]]\n```\n[[Plan]]\n```\n[[Plan"
-    let r = relink("[[Plan]] ![[plan#Goals|g]] **[[Zen/Plan|Plan]]** [[01 Project/Zen/Plan.md|📋 All]] [[Plan\\|x]]\n$same", ns.view_of(), 0, "Road map")
+    let r = relink("[[Plan]] ![[plan#Goals|g]] **[[Zen/Plan|Plan]]** [[01 Project/Zen/Plan.md|📋 All]] [[Plan\\|x]]\n$same", ns.view_of(), 0, "01 Project/Zen/Road map.md")
     assert(r.0 == "[[Road map]] ![[Road map#Goals|g]] **[[Zen/Road map|Road map]]** [[01 Project/Zen/Road map.md|📋 All]] [[Road map\\|x]]\n$same")
     assert(r.1 == 5 && r.2 == 0)
-    assert(relink("a\r\n[[Plan]]\r\n", ns.view_of(), 0, "X").0 == "a\r\n[[X]]\r\n")
+    assert(relink("a\r\n[[Plan]]\r\n", ns.view_of(), 0, "01 Project/Zen/X.md").0 == "a\r\n[[X]]\r\n")
 }
 
 test "shared names are left alone, and a new clash gets the folder" {
     let ns = link_vault(["a/Plan.md", "b/Plan.md", "c/Solo.md"])
-    let r = relink("[[Plan]] [[a/Plan]] [[b/Plan]]", ns.view_of(), 0, "New")
+    let r = relink("[[Plan]] [[a/Plan]] [[b/Plan]]", ns.view_of(), 0, "a/New.md")
     assert(r.0 == "[[Plan]] [[a/New]] [[b/Plan]]" && r.1 == 1 && r.2 == 1)
-    assert(relink("[[Solo]]", ns.view_of(), 2, "Plan").0 == "[[c/Plan|Plan]]")
+    assert(relink("[[Solo]]", ns.view_of(), 2, "c/Plan.md").0 == "[[c/Plan|Plan]]")
 }
 
 test "links with a folder count as backlinks, and follow edits" {
@@ -256,4 +389,49 @@ test "links with a folder count as backlinks, and follow edits" {
     refresh_links(mut ns, 0)
     assert(ns[1].backlinks.len() == 1 && ns[2].backlinks.len() == 0 && ns[3].backlinks.len() == 0)
     assert(find_note_by_title(ns.view_of(), "b/Plan#Goals") == .Some(2) && find_note_by_title(ns.view_of(), "#Goals") is .None)
+}
+
+test "moving rewrites only the links that name the folder" {
+    let ns = link_vault(["a/b/Plan.md", "Home.md", "c/Solo.md"])
+    let r = relink("[[Plan]] [[b/Plan|x]] [[a/b/Plan.md#Goals]] [[c/Solo]]", ns.view_of(), 0, "d/Plan.md")
+    assert(r.0 == "[[Plan]] [[d/Plan|x]] [[d/Plan.md#Goals]] [[c/Solo]]" && r.1 == 2)
+    assert(relink("[[c/Solo]]", ns.view_of(), 2, "Solo.md").0 == "[[Solo]]")
+}
+
+test "moving and dropping notes keeps tabs, edits and backlinks on the right note" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/v/a")?
+        std.sys.write_text("/v/Home.md", "[[a/One]] [[Two]]")?
+        std.sys.write_text("/v/a/One.md", "one")?
+        std.sys.write_text("/v/a/Two.md", "two")?
+        std.sys.write_text("/v/a/Zed.md", "zed")?
+        let s = new_app(load_vault("/v"), "/h", load_key_config("/h"), [], "")
+        // Notes: 0 Home, 1 One, 2 Two, 3 Zed. One is open beside Two, and Two has unsaved text.
+        s.panes[0].tabs = [2, 1]
+        s.panes[0].active_tab = 1
+        s.vault.notes[2].body = "two, mine"
+        let _ = s.dirty_notes.insert(2)
+        move_active_note(mut s, "z/new")
+        assert(std.sys.Fs.read_text("/v/z/new/One.md")? == "one" && !std.sys.Fs.exists("/v/a/One.md")?)
+        assert(std.sys.Fs.read_text("/v/Home.md")? == "[[z/new/One]] [[Two]]")
+        assert(s.vault.notes[3].rel_path == "z/new/One.md" && s.vault.notes[3].folder == "z" && s.vault.notes[3].backlinks.len() == 1)
+        assert(s.panes[0].tabs[0] == 1 && active_note_idx(s) == 3)
+        assert(s.dirty_notes.contains(1) && s.dirty_notes.len() == 1 && s.vault.notes[1].body == "two, mine")
+
+        // A file already in the target folder is never replaced.
+        std.sys.write_text("/v/a/One.md", "another")?
+        move_active_note(mut s, "a")
+        assert(std.sys.Fs.read_text("/v/a/One.md")? == "another" && std.sys.Fs.read_text("/v/z/new/One.md")? == "one")
+
+        drop_note(mut s, 3)
+        assert(s.vault.notes.len() == 3 && s.panes[0].tabs.len() == 1 && s.vault.notes[active_note_idx(s)].title == "Two")
+        s.recent = [0, 1]
+        drop_note(mut s, 1)
+        assert(s.vault.notes[active_note_idx(s)].title == "Home" && s.dirty_notes.len() == 0)
+        assert(s.vault.notes[0].backlinks.len() == 0 && s.vault.notes.len() == 2)
+        // The first note, open in two panes.
+        split_pane_at(mut s, 0, .Horizontal)
+        drop_note(mut s, 0)
+        assert(s.vault.notes.len() == 1 && pane_note_idx(s.panes[0]) == 0 && pane_note_idx(s.panes[1]) == 0)
+    }
 }
