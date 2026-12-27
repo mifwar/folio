@@ -311,48 +311,9 @@ pub fn load_vault(root: str) -> Vault needs { std.sys.Fs, std.tasks.Tasks } {
     let notes = move loaded
     notes.sort_by { a, b => cmp_str_asc(a.rel_path, b.rel_path) }
 
-    // Build backlinks index
-    let count = notes.len()
-    let backlink_lists: Vec<Vec<u64>> = []
-    for _ in 0..count { backlink_lists.push([]) }
-
-    for src_i in 0..count {
-        let .Some(src) = notes.get_view(src_i) else { continue }
-        for li in 0..src.links.len() {
-            let .Some(target_name) = src.links.get_view(li) else { continue }
-            for dst_i in 0..count {
-                if dst_i == src_i { continue }
-                let .Some(dst) = notes.get_view(dst_i) else { continue }
-                if eq_icase(dst.title, target_name) {
-                    backlink_lists[dst_i].push(src_i)
-                    break
-                }
-            }
-        }
-    }
-
-    for i in 0..count {
-        let bl = std.mem.take(mut backlink_lists[i])
-        notes[i].backlinks = move bl
-    }
+    for i in 0..notes.len() { add_backlinks(mut notes, i) }
 
     Vault { root: root.clone(), notes: move notes }
-}
-
-pub fn find_note_by_title(notes: [Note], name: str) -> Option<u64> {
-    // Match exact title first, then suffix of rel_path (e.g. "Feature Notes/delivery-order"), then basename
-    let base = title_from_rel(name)
-    for i in 0..notes.len() {
-        if eq_icase(notes[i].title, name) { return .Some(i) }
-    }
-    let with_md = if name.ends_with(".md") { name.clone() } else { "$name.md" }
-    for i in 0..notes.len() {
-        if contains_icase(notes[i].rel_path, with_md) { return .Some(i) }
-    }
-    for i in 0..notes.len() {
-        if eq_icase(notes[i].title, base) { return .Some(i) }
-    }
-    .None
 }
 
 pub fn filter_notes(notes: [Note], query: str, folder_filter: str) -> Vec<u64> {

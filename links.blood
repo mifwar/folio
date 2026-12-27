@@ -20,6 +20,46 @@ priv fn names_note(name: str, n: Note) -> u64 {
     if path.byte(at - 1) == '/' && path.is_char_boundary(at) && eq_icase("${path[at..path.len()]}", name) { 1 } else { 0 }
 }
 
+/// The note a link opens: a whole path first, then a title or the end of a path, then, when the
+/// folder in the link is wrong or gone, just its last part.
+pub fn find_note_by_title(notes: [Note], target: str) -> Option<u64> {
+    let name = link_name(target[0..find_in(target, "#", 0, target.len())])
+    if name.is_empty() { return .None }
+    let near: Option<u64> = .None
+    for i in 0..notes.len() {
+        let k = names_note(name, notes[i])
+        if k == 2 { return .Some(i) }
+        if k == 1 && near is .None { near = .Some(i) }
+    }
+    if near is .Some(_) || !name.contains("/") { return near }
+    let base = title_from_rel(name)
+    for i in 0..notes.len() { if eq_icase(notes[i].title, base) { return .Some(i) } }
+    .None
+}
+
+/// Lists note `src` as a backlink on every note it links to.
+pub fn add_backlinks(mut notes: Vec<Note>, src: u64) {
+    let targets = notes[src].links.clone()
+    for t in targets {
+        if find_note_by_title(notes.view_of(), t) is .Some(dst) {
+            if dst != src && !notes[dst].backlinks.contains(src) { notes[dst].backlinks.push(src) }
+        }
+    }
+}
+
+/// Reads the links of an edited note again, keeping everyone's backlinks right.
+pub fn refresh_links(mut notes: Vec<Note>, src: u64) {
+    let now = extract_wikilinks(split_frontmatter(notes[src].body).1)
+    if now == notes[src].links { return }
+    for i in 0..notes.len() {
+        let keep: Vec<u64> = []
+        for b in notes[i].backlinks { if b != src { keep.push(b) } }
+        notes[i].backlinks = move keep
+    }
+    notes[src].links = move now
+    add_backlinks(mut notes, src)
+}
+
 @derive(Copy, std.Eq)
 pub enum LinkHit {
     No
@@ -128,7 +168,7 @@ pub fn rename_active_note(mut s: App, new_title_raw: str) needs { std.sys.Fs } {
         if read_disk(s.vault.notes[i].abs_path) is .Text { text } && s.vault.notes[i].disk != .Some(text.clone()) {
             s.vault.notes[i].body = text.clone()
             s.vault.notes[i].disk = .Some(text.clone())
-            s.vault.notes[i].links = extract_wikilinks(split_frontmatter(text).1)
+            refresh_links(mut s.vault.notes, i)
             if s.undo_note == i { s.undo_stack = [] }
         }
     }
@@ -170,7 +210,6 @@ pub fn rename_active_note(mut s: App, new_title_raw: str) needs { std.sys.Fs } {
     let failed: u64 = 0
     for c in changed {
         s.vault.notes[c.0].body = c.1.clone()
-        s.vault.notes[c.0].links = extract_wikilinks(split_frontmatter(c.1).1)
         // Undoing past this point would bring the dead links back.
         if s.undo_note == c.0 { s.undo_stack = [] }
         let _ = s.dirty_notes.insert(c.0)
@@ -204,4 +243,15 @@ test "shared names are left alone, and a new clash gets the folder" {
     let r = relink("[[Plan]] [[a/Plan]] [[b/Plan]]", ns.view_of(), 0, "New")
     assert(r.0 == "[[Plan]] [[a/New]] [[b/Plan]]" && r.1 == 1 && r.2 == 1)
     assert(relink("[[Solo]]", ns.view_of(), 2, "Plan").0 == "[[c/Plan|Plan]]")
+}
+
+test "links with a folder count as backlinks, and follow edits" {
+    let ns = link_vault(["Home.md", "a/Plan.md", "b/Plan.md", "b/Road Plan.md"])
+    ns[0].body = "[[b/Plan|x]] [[b/Plan.md]] [[Gone/Road Plan#Top]]"
+    refresh_links(mut ns, 0)
+    assert(ns[1].backlinks.len() == 0 && ns[2].backlinks.len() == 1 && ns[3].backlinks.len() == 1)
+    ns[0].body = "[[a/plan]] [[Nothing]]"
+    refresh_links(mut ns, 0)
+    assert(ns[1].backlinks.len() == 1 && ns[2].backlinks.len() == 0 && ns[3].backlinks.len() == 0)
+    assert(find_note_by_title(ns.view_of(), "b/Plan#Goals") == .Some(2) && find_note_by_title(ns.view_of(), "#Goals") is .None)
 }

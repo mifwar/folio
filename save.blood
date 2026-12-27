@@ -57,6 +57,7 @@ pub fn save_note(mut s: App, ni: u64, force: bool) -> bool needs { std.sys.Fs } 
         .Saved => {
             let _ = s.dirty_notes.remove(ni)
             let _ = s.conflicts.remove(ni)
+            refresh_links(mut s.vault.notes, ni)
         }
         .Conflict => {
             let _ = s.conflicts.insert(ni)
@@ -101,6 +102,7 @@ pub fn load_theirs(mut s: App) needs { std.sys.Fs } {
         s.vault.notes[ni].body = text.clone()
         let _ = s.dirty_notes.remove(ni)
         let _ = s.conflicts.remove(ni)
+        refresh_links(mut s.vault.notes, ni)
         clamp_caret(mut s)
         s.status = "loaded \"${s.vault.notes[ni].title}\" from disk"
     } else {
