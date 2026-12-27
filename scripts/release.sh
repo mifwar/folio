@@ -45,7 +45,7 @@ cp packaging/Info.plist "$app/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"
 cp assets/AppIcon.icns "$app/Contents/Resources/"
-cp -R packaging/icons "$app/Contents/Resources/"
+cp scripts/folio-update "$app/Contents/Resources/"
 codesign --force --sign - "$app"
 
 # Check what users will get: the app as unpacked from the zip.

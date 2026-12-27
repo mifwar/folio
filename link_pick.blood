@@ -97,7 +97,7 @@ pub fn draw_link_list(mut v: ui.View<Msg>, s: App, found: Vec<u64>, pid: u64, to
                 for i in first..first + rows {
                     let n = s.vault.notes[found[i]]
                     v.row("k$i", ui.Box { w: .Fill, h: .Fixed { pt: LINK_ROW_H }, gap: 12.0, justify: .SpaceBetween, align: .Center, style: if i == s.link_sel { st_on } else { st_row } }) { mut v =>
-                        v.on_click(Msg.Ed { pane: pid, top: top, act: .LinkPick { at: .Some(i) } })
+                        v.on_click(Msg.Ed { pane: pid, right: caret_right(s, pid), top: top, act: .LinkPick { at: .Some(i) } })
                         v.text("t", n.title, st_title)
                         v.text("d", dir_of_rel(n.rel_path), st_dim)
                     }

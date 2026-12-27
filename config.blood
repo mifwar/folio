@@ -2,6 +2,8 @@ namespace folio
 
 pub struct KeyConfig {
     pub path: str
+    /// Notes folder, or "" for the usual one.
+    pub vault: str
     pub theme: str
     pub escape_seq: str
     pub move_down: u32
@@ -20,6 +22,7 @@ pub struct KeyConfig {
 pub fn default_key_config(path: str) -> KeyConfig {
     KeyConfig {
         path: path.clone(),
+        vault: "",
         theme: "mocha",
         escape_seq: "jk",
         move_down: 'j',
@@ -37,7 +40,7 @@ pub fn default_key_config(path: str) -> KeyConfig {
 }
 
 priv fn default_config_text() -> str {
-    "# Folio custom config & keybindings\n# Edit this file and press r (or ⌘R) in Folio to reload live.\n\n# Colorscheme: mocha | tokyonight | gruvbox | nord | rosepine | latte\ntheme = mocha\n\n# Two-key sequence to exit INSERT mode (e.g. jk, jj, fd, or empty to disable)\nescape_seq = jk\n\n# NORMAL mode single-key bindings\nmove_down = j\nmove_up = k\nenter_insert = i\nnew_line_below = o\ndelete_line = x\ncycle_view = e\ntoggle_theme = t\ntoggle_zoom = z\nsearch = /\nhelp = ?\nreload = r\n"
+    "# Folio custom config & keybindings\n# Edit this file and press r (or ⌘R) in Folio to reload live.\n\n# Folder with your notes (restart Folio after changing it)\n# vault = ~/obsidian-vault\n\n# Colorscheme: mocha | tokyonight | gruvbox | nord | rosepine | latte\ntheme = mocha\n\n# Two-key sequence to exit INSERT mode (e.g. jk, jj, fd, or empty to disable)\nescape_seq = jk\n\n# NORMAL mode single-key bindings\nmove_down = j\nmove_up = k\nenter_insert = i\nnew_line_below = o\ndelete_line = x\ncycle_view = e\ntoggle_theme = t\ntoggle_zoom = z\nsearch = /\nhelp = ?\nreload = r\n"
 }
 
 priv fn first_codepoint(s: str, fallback: u32) -> u32 {
@@ -85,7 +88,8 @@ pub fn load_key_config(home: str) -> KeyConfig needs { std.sys.Fs } {
         if eq is .Some(pos) {
             let k = t[0..pos].trim()
             let val = t[pos + 1..t.len()].trim()
-            if k == "theme" || k == "colorscheme" { cfg.theme = normalize_theme(val) }
+            if k == "vault" { cfg.vault = if val.starts_with("~/") { "$home${val[1..val.len()]}" } else { val.clone() } }
+            else if k == "theme" || k == "colorscheme" { cfg.theme = normalize_theme(val) }
             else if k == "escape_seq" { cfg.escape_seq = val.clone() }
             else if k == "move_down" { cfg.move_down = first_codepoint(val, cfg.move_down) }
             else if k == "move_up" { cfg.move_up = first_codepoint(val, cfg.move_up) }
@@ -118,4 +122,12 @@ pub fn parse_line_num(s: str) -> Option<u64> {
 test "line number parsing" {
     assert(parse_line_num("42") == .Some(42))
     assert(parse_line_num("abc") == .None)
+}
+
+test "the notes folder can be set, with ~ for home" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h/.config/folio")?
+        std.sys.write_text("/h/.config/folio/keybindings.conf", "# vault = /no\nvault = ~/My Notes\n")?
+        assert(load_key_config("/h").vault == "/h/My Notes")
+    }
 }

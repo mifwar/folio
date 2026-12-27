@@ -330,13 +330,14 @@ pub fn act_on_selection(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
     true
 }
 
-pub fn apply_ed(mut s: App, pane: u64, top: f32, move act: EdAct, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process } {
+pub fn apply_ed(mut s: App, pane: u64, right: bool, top: f32, move act: EdAct, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process } {
     if pane >= s.panes.len() { return }
     s.panes[pane].top = top
     if act is .Scroll {
         s.panes[pane].follow = false
         return
     }
+    s.panes[pane].right = right
     if s.active_pane != pane { activate_pane(mut s, pane) }
     s.focus = .Editor
     // Only typing, erasing and the list's own keys keep the `[[` list open.

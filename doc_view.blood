@@ -62,8 +62,8 @@ priv fn key_op(key: ui.KeyIn, mods: ui.Mods) -> Option<EdOp> {
     }
 }
 
-/// The note body as one scrolling document. `editable` panes own the caret; the other half of
-/// Split view only follows it. The caret's line shows markdown syntax, all others are rendered.
+/// The note body as one scrolling document. In Split view `right` is the formatted half; the half
+/// without the caret follows the other, and takes the caret when clicked. The caret's line shows markdown syntax, all others are rendered.
 pub fn draw_doc(
     mut v: ui.View<Msg>,
     s: App,
@@ -71,7 +71,7 @@ pub fn draw_doc(
     w: f32,
     vh: f32,
     raw: bool,
-    editable: bool,
+    right: bool,
     p: Palette,
     m: Metrics,
 ) {
@@ -79,7 +79,8 @@ pub fn draw_doc(
     let ni = pane_note_idx(pane)
     let lines = split_lines_exact(s.vault.notes[ni].body)
     let ctx = line_contexts(lines)
-    let focused = editable && s.focus == .Editor && s.active_pane == pid
+    let has_caret = pane.view_mode != .Split || pane.right == right
+    let focused = has_caret && s.focus == .Editor && s.active_pane == pid
     let cur_line = if s.editor_line < lines.len() { s.editor_line } else { lines.len() - 1 }
     let cur_col = utf8_floor(lines[cur_line], s.editor_col)
     let caret: Option<u64> = if focused { .Some(cur_line) } else { .None }
@@ -94,10 +95,11 @@ pub fn draw_doc(
     // Scroll position: the stored one, nudged so a moving caret stays visible.
     let most = if total + 60.0 > vh { total + 60.0 - vh } else { 0.0 }
     let top = pane.top
-    if !editable {
-        // Read-only half of Split: start at the same source line as the editor beside it.
-        let e_w = if w - 60.0 < 80.0 { 80.0 } else { w - 60.0 }
-        let e_lays = layout_doc(lines, ctx, .None, true, m, e_w)
+    if !has_caret {
+        // Start at the same source line as the half that has the caret.
+        let e_room = w - (if raw { 16.0 } else { 60.0 })
+        let e_w = if raw && e_room > 740.0 { 740.0 } else if e_room < 80.0 { 80.0 } else { e_room }
+        let e_lays = layout_doc(lines, ctx, .None, !raw, m, e_w)
         let k: u64 = 0
         while k + 1 < e_lays.len() && e_lays[k + 1].y <= pane.top { k += 1 }
         top = lays[k].y
@@ -148,7 +150,7 @@ pub fn draw_doc(
         else { .Some((cur_line, cur_col, an.0, an.1)) }
     } else { .None }
 
-    let key = if editable { "doc_$pid" } else { "docr_$pid" }
+    let key = if right { "docr_$pid" } else { "doc_$pid" }
     let typing = focused && s.vim_insert
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: vh }, style: st_clip }) { mut v =>
     v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
@@ -283,7 +285,7 @@ pub fn draw_doc(
     }
     // An empty 8pt field riding on the caret owns the keyboard: macOS only offers the emoji
     // picker, dead keys, dictation and CJK input to a real field. Its handler sees keys first.
-    if editable {
+    {
         let c_lay = lays[cur_line]
         let c_row = row_of(c_lay, cur_col)
         let cy = c_lay.y + c_lay.pad + c_row.to_f32() * c_lay.row_h - top
@@ -301,33 +303,33 @@ pub fn draw_doc(
             v.row("cap_row", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 0.0 }) { mut v =>
                 v.spacer("x", .Fixed { pt: cx + 0.5 }, .Fixed { pt: 1.0 })
                 v.field("cap", "", "", ui.FieldSpec { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 20.0 }, style: st_cap }, { move t =>
-                    Msg.Ed { pane: pid, top: top, act: .Insert { text: move t } }
+                    Msg.Ed { pane: pid, right: right, top: top, act: .Insert { text: move t } }
                 })
                 v.on_input { move e =>
                     match e.kind {
                         .Text { text } => {
                             if !typing || e.mods.cmd || e.mods.ctrl { return .Pass }
-                            .Send(Msg.Ed { pane: pid, top: top, act: .Insert { text: text.clone() } })
+                            .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Insert { text: text.clone() } })
                         }
                         .Key { key, repeat: _ } => {
                             if !typing { return .Pass }
-                            if picking && link_key(key, e.mods) is .Some(act) { return .Send(Msg.Ed { pane: pid, top: top, act: act }) }
+                            if picking && link_key(key, e.mods) is .Some(act) { return .Send(Msg.Ed { pane: pid, right: right, top: top, act: act }) }
                             if key == .Space && !e.mods.cmd && !e.mods.ctrl {
-                                return .Send(Msg.Ed { pane: pid, top: top, act: .Insert { text: " " } })
+                                return .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Insert { text: " " } })
                             }
                             if (key == .Up || key == .Down) && !e.mods.cmd {
                                 let goal = if s.goal_x >= 0.0 { s.goal_x } else { est_x(lines[cur_line], lays[cur_line], cur_col, m) }
                                 let to = step_row(lines, ctx, lays, cur_line, cur_col, goal, key == .Down, raw, m, col_w)
-                                return .Send(Msg.Ed { pane: pid, top: top, act: .Place { line: to.0, col: to.1, ext: e.mods.shift, goal: goal } })
+                                return .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Place { line: to.0, col: to.1, ext: e.mods.shift, goal: goal } })
                             }
                             if key == .PageUp || key == .PageDown {
                                 let by = if key == .PageDown { vh * 0.9 } else { vh * -0.9 }
-                                return .Send(Msg.Ed { pane: pid, top: clamp_top(top + by, most), act: .Scroll })
+                                return .Send(Msg.Ed { pane: pid, right: right, top: clamp_top(top + by, most), act: .Scroll })
                             }
                             // The field would swallow this one instead of passing it on.
                             if key == .Backspace && e.mods.cmd && e.mods.shift { return .Send(Msg.TrashNote) }
                             if key_op(key, e.mods) is .Some(op) {
-                                return .Send(Msg.Ed { pane: pid, top: top, act: .Op { op: op, ext: e.mods.shift } })
+                                return .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Op { op: op, ext: e.mods.shift } })
                             }
                             .Pass
                         }
@@ -341,9 +343,9 @@ pub fn draw_doc(
 
     v.on_input { move e =>
         match e.kind {
-            .Wheel { dx: _, dy, precise: _ } => .Send(Msg.Ed { pane: pid, top: clamp_top((if editable { top } else { pane.top }) + dy, most), act: .Scroll })
+            .Wheel { dx: _, dy, precise: _ } => .Send(Msg.Ed { pane: pid, right: right, top: clamp_top((if has_caret { top } else { pane.top }) + dy, most), act: .Scroll })
             .Down { button, clicks } => {
-                if !editable || button != .Left { return .Pass }
+                if button != .Left { return .Pass }
                 let y = e.y + top
                 let li = first
                 while li + 1 < lays.len() && lays[li + 1].y <= y { li += 1 }
@@ -351,7 +353,7 @@ pub fn draw_doc(
                 let x = e.x - left
                 if y > total {
                     let z = lines.len() - 1
-                    return .Send(Msg.Ed { pane: pid, top: top, act: .Press { line: z, col: lines[z].len(), ext: e.mods.shift, x: e.x, y: e.y } })
+                    return .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Press { line: z, col: lines[z].len(), ext: e.mods.shift, x: e.x, y: e.y } })
                 }
                 let ry = (y - lay.y - lay.pad) / lay.row_h
                 let row = if ry < 0.0 { 0u64 } else { ry.to_u64() }
@@ -360,16 +362,16 @@ pub fn draw_doc(
                 let cell = if lay.cells > 1 && x > 0.0 { std.num.min((x / lay.cell_w).to_u64(), lay.cells - 1) } else { 0u64 }
                 let shown_active = focused && li == cur_line
                 if !shown_active && (lay.kind == .TaskOpen || lay.kind == .TaskDone) && r == 0 && x >= lay.indent && x < lay.hang - 4.0 {
-                    return .Send(Msg.Ed { pane: pid, top: top, act: .Toggle { line: li } })
+                    return .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Toggle { line: li } })
                 }
                 let hit = hit_row(lines[li], lay, cell, r, x - cell.to_f32() * lay.cell_w, m)
                 if hit.link is .Some(l) {
                     if hit.on_text && (!shown_active || e.mods.cmd) {
-                        return .Send(Msg.Ed { pane: pid, top: top, act: .Grab { line: li, col: hit.col, target: "${lines[li][l.la..l.lb]}", x: e.x, y: e.y } })
+                        return .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Grab { line: li, col: hit.col, target: "${lines[li][l.la..l.lb]}", x: e.x, y: e.y } })
                     }
                 }
-                if clicks == 2u32 { return .Send(Msg.Ed { pane: pid, top: top, act: .Word { line: li, col: hit.col } }) }
-                .Send(Msg.Ed { pane: pid, top: top, act: .Press { line: li, col: hit.col, ext: e.mods.shift, x: e.x, y: e.y } })
+                if clicks == 2u32 { return .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Word { line: li, col: hit.col } }) }
+                .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Press { line: li, col: hit.col, ext: e.mods.shift, x: e.x, y: e.y } })
             }
             .Move => {
                 let .Some(d) = s.drag else { return .Pass }
@@ -387,10 +389,10 @@ pub fn draw_doc(
                 let x = e.x - left
                 let cell = if lay.cells > 1 && x > 0.0 { std.num.min((x / lay.cell_w).to_u64(), lay.cells - 1) } else { 0u64 }
                 let hit = hit_row(lines[li], lay, cell, r, x - cell.to_f32() * lay.cell_w, m)
-                .Send(Msg.Ed { pane: pid, top: top, act: .Place { line: li, col: hit.col, ext: true, goal: -1.0 } })
+                .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Place { line: li, col: hit.col, ext: true, goal: -1.0 } })
             }
-            .Up { button: _ } => if s.drag is .Some(_) { .Send(Msg.Ed { pane: pid, top: top, act: .Release }) } else { .Pass }
-            .Cancel => .Send(Msg.Ed { pane: pid, top: top, act: .Drop })
+            .Up { button: _ } => if s.drag is .Some(_) { .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Release }) } else { .Pass }
+            .Cancel => .Send(Msg.Ed { pane: pid, right: right, top: top, act: .Drop })
             _ => .Pass
         }
     }
@@ -402,21 +404,21 @@ pub fn draw_doc(
         for ch in cmd_keys {
             let k = ui.KeyIn.Char { ch: ch }
             let cmd = ui.Mods { cmd: true }
-            if key_op(k, cmd) is .Some(op) { v.key(k, cmd, Msg.Ed { pane: pid, top: top, act: .Op { op: op, ext: false } }) }
+            if key_op(k, cmd) is .Some(op) { v.key(k, cmd, Msg.Ed { pane: pid, right: right, top: top, act: .Op { op: op, ext: false } }) }
         }
         let k = line_prefix(lines[cur_line]).kind
         if (k == .TaskOpen || k == .TaskDone) && ctx[cur_line].zone == .Text {
-            v.key(.Space, none, Msg.Ed { pane: pid, top: top, act: .Toggle { line: cur_line } })
+            v.key(.Space, none, Msg.Ed { pane: pid, right: right, top: top, act: .Toggle { line: cur_line } })
         }
-        if s.sel is .Some(_) { v.key(.Backspace, none, Msg.Ed { pane: pid, top: top, act: .Op { op: .Back, ext: false } }) }
+        if s.sel is .Some(_) { v.key(.Backspace, none, Msg.Ed { pane: pid, right: right, top: top, act: .Op { op: .Back, ext: false } }) }
         for down in [true, false] {
             let key = ui.KeyIn.Char { ch: if down { s.keys.move_down } else { s.keys.move_up } }
             let arrow = if down { ui.KeyIn.Down } else { ui.KeyIn.Up }
             if s.vim_count == 0 && s.vim_pending.is_empty() {
                 let goal = if s.goal_x >= 0.0 { s.goal_x } else { est_x(lines[cur_line], lays[cur_line], cur_col, m) }
                 let to = step_row(lines, ctx, lays, cur_line, cur_col, goal, down, raw, m, col_w)
-                if s.vim_mode { v.key(key, none, Msg.Ed { pane: pid, top: top, act: .Place { line: to.0, col: to.1, ext: false, goal: goal } }) }
-                v.key(arrow, none, Msg.Ed { pane: pid, top: top, act: .Place { line: to.0, col: to.1, ext: false, goal: goal } })
+                if s.vim_mode { v.key(key, none, Msg.Ed { pane: pid, right: right, top: top, act: .Place { line: to.0, col: to.1, ext: false, goal: goal } }) }
+                v.key(arrow, none, Msg.Ed { pane: pid, right: right, top: top, act: .Place { line: to.0, col: to.1, ext: false, goal: goal } })
             } else {
                 let delta: i64 = if down { 1 } else { -1 }
                 v.key(key, none, Msg.StepCurrentPane { delta: delta })

@@ -4,7 +4,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
     provide { std.tasks.PoolTasks } {
         let args = std.os.args()
         let home = std.sys.Env.var("HOME") ?? "."
-        let vault_root = "$home/obsidian-vault"
+        let keys = load_key_config(home)
+        let vault_root = if keys.vault.is_empty() { "$home/obsidian-vault" } else { keys.vault.clone() }
         let bench_only = false
         for i in 0..args.len() {
             let .Some(a) = args.get_view(i) else { continue }
@@ -30,7 +31,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             return 0
         }
 
-        let keys = load_key_config(home)
+        if vault.notes.len() == 0 { vault.notes.push(welcome_note(vault_root, keys.path)) }
         let bookmarks = load_bookmarks(vault.root)
         let app = new_app(move vault, move home, move keys, move bookmarks, "indexed in ${elapsed_ms}ms")
 
@@ -61,6 +62,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                     let path = if was.1 < s.vault.notes.len() { s.vault.notes[was.1].rel_path.clone() } else { "" }
                     if msg is .Watch {
                         check_outside(mut s)
+                        check_updater(mut s)
                         let ni = active_note_idx(s)
                         if ni < s.vault.notes.len() && s.vault.notes[ni].rel_path != path {
                             // The open note is gone and another took its place: do not type into it.
@@ -82,6 +84,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
             }
             0
         }
+    }
+}
+
+/// Shown when the notes folder is missing or empty. Only on disk if the user edits it.
+priv fn welcome_note(root: str, conf: str) -> Note {
+    let rel = "Welcome to Folio.md"
+    Note {
+        rel_path: rel.clone(), abs_path: "$root/$rel", title: title_from_rel(rel), folder: "(root)",
+        body: "# Welcome to Folio\n\nThere are no notes in `$root` yet.\n\n- To use another folder, add this line to `$conf` and open Folio again:\n\n```\nvault = ~/path/to/your/notes\n```\n\n- To start here, press `⌘O`, type a name and press `⇧↵`.\n- Press `?` for the keyboard shortcuts.\n",
+        disk: .None, links: [], tags: [], backlinks: [],
     }
 }
 
@@ -131,6 +143,8 @@ pub fn new_app(move vault: Vault, move home: str, move keys: KeyConfig, move boo
         pick_sel: 0,
         pick_move: false,
         trash_ask: "",
+        update_ready: "",
+        update_asked: false,
         recent: [start_idx],
         sidebar_row: 0,
         sidebar_scroll: 0,
@@ -197,7 +211,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             s.status = ""
             clamp_caret(mut s)
         }
-        Msg.Ed { pane, top, act } => { apply_ed(mut s, pane, top, move act, mut cmds) }
+        Msg.Ed { pane, right, top, act } => { apply_ed(mut s, pane, right, top, move act, mut cmds) }
         Msg.EnterInsert { after_new_line } => {
             if s.focus != .Editor {
                 s.focus = .Editor

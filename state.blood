@@ -18,6 +18,8 @@ pub struct EditorPane {
     pub tabs: Vec<u64>
     pub active_tab: u64
     pub view_mode: ViewMode
+    /// In Split view, the caret is in the formatted half instead of the source.
+    pub right: bool
     /// Scroll offset in points; `follow` keeps the caret visible until the user scrolls away.
     pub top: f32
     pub follow: bool
@@ -52,7 +54,7 @@ pub enum Msg {
     SetFolder { folder: str }
     CycleFolder { delta: i64 }
     JumpTitle { title: str }
-    Ed { pane: u64, top: f32, act: EdAct }
+    Ed { pane: u64, right: bool, top: f32, act: EdAct }
     EnterInsert { after_new_line: bool }
     InsertLineAbove
     DeleteChar
@@ -145,6 +147,9 @@ pub struct App {
     pub pick_move: bool
     /// Path of the note a first ⇧⌘⌫ asked about.
     pub trash_ask: str
+    /// Version waiting for folio to quit, or ""; and whether `:update` awaits an answer.
+    pub update_ready: str
+    pub update_asked: bool
     /// Notes in the order they were last shown, newest last.
     pub recent: Vec<u64>
     pub sidebar_row: u64
@@ -197,11 +202,16 @@ priv fn push_undo(mut s: App, note_idx: u64) {
 }
 
 pub fn editor_id(s: App, pane_id: u64) -> ui.Id {
-    pane_ui_id(s, pane_id).child("edrow_$pane_id").child("doc_$pane_id").child("cap_col").child("cap_row").child("cap")
+    pane_ui_id(s, pane_id).child("edrow_$pane_id").child(if caret_right(s, pane_id) { "docr_$pane_id" } else { "doc_$pane_id" }).child("cap_col").child("cap_row").child("cap")
+}
+
+/// True when the pane shows both halves and the caret is in the formatted one.
+pub fn caret_right(s: App, pane_id: u64) -> bool {
+    pane_id < s.panes.len() && s.panes[pane_id].view_mode == .Split && s.panes[pane_id].right
 }
 
 pub fn new_pane(idx: u64, mode: ViewMode, body: str) -> EditorPane {
-    EditorPane { tabs: [idx], active_tab: 0, view_mode: mode, top: 0.0, follow: false, line: body_start(body), col: 0 }
+    EditorPane { tabs: [idx], active_tab: 0, view_mode: mode, right: false, top: 0.0, follow: false, line: body_start(body), col: 0 }
 }
 
 /// Makes `pid` the active pane, saving the old pane's caret and restoring its own.

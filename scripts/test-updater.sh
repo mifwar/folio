@@ -115,15 +115,17 @@ latest() { echo "v$1" >"$FAKE/latest"; }
 # --- folio-update
 latest 0.1.0; upd
 ok "first install" at 0.1.0
-ok "first install: bundle has the icons" test "$(find "$APP/Contents/Resources/icons" -name '*.svg' | wc -l)" -eq "$(find "$repo/packaging/icons" -name '*.svg' | wc -l)"
+ok "first install: bundle has its icon and updater" eval '[ -s "$APP/Contents/Resources/AppIcon.icns" ] && cmp "$APP/Contents/Resources/folio-update" "$repo/scripts/folio-update"'
 ok "first install: CLI is the app's binary" cmp "$CLI" "$BIN"
 
 rm "$CLI"; echo old-cli >"$CLI"
 mkdir -p "$HOME/.config/folio" "$HOME/obsidian-vault"
 echo keys >"$HOME/.config/folio/keybindings.conf"; echo note >"$HOME/obsidian-vault/a.md"
 before=$(cd "$HOME" && find .config obsidian-vault -exec stat -f '%N %m %i' {} +)
+echo old-script >"$HOME/.local/bin/folio-update"
 latest 0.2.0; upd
 ok "update" at 0.2.0
+ok "update: the updater updates itself" cmp "$HOME/.local/bin/folio-update" "$repo/scripts/folio-update"
 ok "update: CLI follows, old one kept" test "$(readlink "$CLI")$(cat "$STATE/original-cli")" = "${BIN}old-cli"
 ok "update: previous version kept" test "$(version "$STATE/previous")" = 0.1.0
 ok "update: config and vault untouched" test "$before" = "$(cd "$HOME" && find .config obsidian-vault -exec stat -f '%N %m %i' {} +)"
@@ -137,6 +139,7 @@ latest 0.10.0
 sleep 0.5; upd
 ok "running: not updated" at 0.2.0
 ok "running: says so and is left alone" eval 'says "Folio is running" && kill -0 $folio_pid'
+ok "running: tells Folio what is waiting" test "$(cat "$STATE/available")" = 0.10.0
 upd --rollback
 ok "running: rollback refused" eval 'says "close it first" && at 0.2.0'
 cp "$BIN" "$T/copy"; mv -f "$T/copy" "$BIN"; upd
@@ -174,14 +177,18 @@ codesign --force --sign - "$T/bad/Folio.app" 2>/dev/null; repack; upd
 ok "wrong bundle id in the zip" rejected "wrong bundle id or version"
 restore; touch "$FAKE/fail"; upd
 ok "failed download" rejected "download failed"
+ok "failed download: tells Folio" grep -q "update failed: download failed" "$STATE/last-message"
 rm "$FAKE/fail"
 
 lockf -k "$STATE/lock" sleep 2 & sleep 0.5; upd
 ok "two runs at once: the second gives up" eval 'rc_is 75 && says "another folio-update" && at 0.2.0'
 wait $!
 
-upd
-ok "update with another Folio.app running elsewhere, 0.2 -> 0.10" at 0.10.0
+"$BIN" & quitting=$!
+(sleep 1.5; kill "$quitting") &
+upd --after-quit
+ok "after quit: waits for Folio to go, then updates; another Folio.app elsewhere is fine" at 0.10.0
+ok "after quit: nothing left waiting" eval '[ ! -e "$STATE/available" ] && grep -q "0.2.0 -> 0.10.0" "$STATE/last-message"'
 upd --rollback
 ok "rollback" at 0.2.0
 ok "rollback: the CLI follows" cmp "$CLI" "$BIN"

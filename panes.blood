@@ -142,6 +142,13 @@ pub fn resize_split_node(mut s: App, node_idx: u64, delta_px: f32) {
 }
 
 pub fn step_focus_rex(mut s: App, dir: i64) {
+    // The two halves of Split view are stops of their own.
+    let at = s.active_pane
+    if s.focus == .Editor && at < s.panes.len() && s.panes[at].view_mode == .Split && s.panes[at].right != (dir > 0) {
+        s.panes[at].right = dir > 0
+        s.panes[at].follow = true
+        return
+    }
     let ring: Vec<i64> = []
     if s.show_sidebar && !s.zoomed { ring.push(-1) }
     let live = live_pane_ids(s)
@@ -170,6 +177,7 @@ pub fn step_focus_rex(mut s: App, dir: i64) {
     } else {
         s.focus = .Editor
         activate_pane(mut s, target.to_u64())
+        s.panes[target.to_u64()].right = dir < 0
         clamp_caret(mut s)
     }
 }

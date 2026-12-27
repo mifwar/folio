@@ -2,7 +2,7 @@
 # Install or update ~/Applications/Folio.app from GitHub Releases. See README, "Releases and updates".
 set -euo pipefail
 
-usage="usage: folio-update [--rollback | --install-agent | --uninstall-agent]"
+usage="usage: folio-update [--after-quit | --rollback | --install-agent | --uninstall-agent]"
 REPO=mifwar/folio
 BUNDLE_ID=com.mifwar.folio
 # launchd gives agents only /usr/bin:/bin:/usr/sbin:/sbin, which has no gh.
@@ -12,10 +12,14 @@ export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
 APP="$HOME/Applications/Folio.app"
 BIN="$APP/Contents/MacOS/folio"
 CLI="$HOME/.local/bin/folio"
+SELF="$HOME/.local/bin/folio-update"
 STATE="$HOME/Library/Application Support/folio-update"
 STAGED="$STATE/staged"      # download being checked
 OUTGOING="$STATE/outgoing"  # the old app, only while a swap is under way
 PREVIOUS="$STATE/previous"  # the old app, for --rollback
+# Folio reads these two: the version waiting for it to quit, and how the last run ended.
+AVAILABLE="$STATE/available"
+MESSAGE="$STATE/last-message"
 HELD="$STATE/held-version"  # version rolled back from; only a newer one may install
 
 AGENT=com.mifwar.folio-update
@@ -23,7 +27,9 @@ PLIST="$HOME/Library/LaunchAgents/$AGENT.plist"
 LAUNCHCTL="${FOLIO_LAUNCHCTL:-launchctl}" # tests replace this
 
 say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
-die() { say "error: $*" >&2; exit 1; }
+# Say how the run ended, to Folio too.
+report() { say "$*"; echo "$*" >"$MESSAGE"; }
+die() { say "error: $*" >&2; [ ! -d "$STATE" ] || echo "update failed: $*" >"$MESSAGE"; exit 1; }
 
 is_version() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
 newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
@@ -52,6 +58,16 @@ link_cli() {
   if [ -e "$CLI" ] && [ ! -L "$CLI" ]; then cp -p "$CLI" "$STATE/original-cli"; fi
   ln -sfn "$BIN" "$CLI.new"
   mv -fh "$CLI.new" "$CLI"
+}
+
+# Keep this script as new as the app. A rename, so a run in progress is not disturbed.
+update_self() {
+  local new="$APP/Contents/Resources/folio-update"
+  if [ -f "$new" ] && [ -f "$SELF" ] && ! cmp -s "$new" "$SELF"; then
+    cp "$new" "$SELF.new"
+    chmod 755 "$SELF.new"
+    mv -f "$SELF.new" "$SELF"
+  fi
 }
 
 # Finish or undo a swap that stopped halfway. Runs at the start and end of every run.
@@ -90,14 +106,19 @@ update() {
   is_version "$latest" || die "unexpected release tag: $tag"
 
   if [ -n "$installed" ]; then
-    newer "$latest" "$installed" || { say "Folio $installed is current"; return; }
+    newer "$latest" "$installed" || { rm -f "$AVAILABLE"; report "Folio $installed is current"; return; }
     if [ -f "$HELD" ]; then held=$(cat "$HELD"); fi
     if [ -n "$held" ] && ! newer "$latest" "$held"; then
-      say "staying on $installed: $held was rolled back; waiting for a newer release"
+      rm -f "$AVAILABLE"
+      report "staying on $installed: $held was rolled back; waiting for a newer release"
       return
     fi
   fi
-  if is_running; then say "Folio $latest is available, but Folio is running; will try again later"; return; fi
+  if is_running; then
+    echo "$latest" >"$AVAILABLE"
+    report "Folio $latest is available, but Folio is running; will try again later"
+    return
+  fi
 
   mkdir "$STAGED"
   zip="$STAGED/Folio-$latest.zip"
@@ -112,7 +133,9 @@ update() {
   [ -x "$STAGED/new/Folio.app/Contents/MacOS/folio" ] || die "no executable in the zip"
 
   swap_in "$STAGED/new/Folio.app"
-  say "Folio ${installed:-(none)} -> $latest"
+  rm -f "$AVAILABLE"
+  update_self
+  report "Folio ${installed:-(none)} -> $latest"
 }
 
 rollback() {
@@ -126,6 +149,7 @@ rollback() {
     echo "$from" >"$HELD"
   fi
   swap_in "$PREVIOUS"
+  rm -f "$AVAILABLE"
   say "rolled back Folio ${from:-(none)} -> $to"
 }
 
@@ -162,7 +186,7 @@ uninstall_agent() {
 
 main() {
   case "${1:-}" in
-    "" | --rollback) ;;
+    "" | --rollback | --after-quit) ;;
     --install-agent) install_agent; return ;;
     --uninstall-agent) uninstall_agent; return ;;
     -h | --help) echo "$usage"; return ;;
@@ -182,6 +206,10 @@ main() {
   trap 'exit 1' INT TERM HUP
   settle
   rm -rf "$STAGED"
+  if [ "${1:-}" = --after-quit ]; then
+    # Folio starts this as it quits: give it a moment to be gone.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do is_running || break; sleep 0.5; done
+  fi
   if [ "${1:-}" = --rollback ]; then rollback; else update; fi
 }
 
