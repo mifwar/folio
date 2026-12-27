@@ -165,6 +165,11 @@ priv fn fit_graph(nodes: Vec<GraphNode>, w: f32, h: f32) -> (f32, f32, f32) {
     (if k > 2.5 { 2.5 } else if k < 0.1 { 0.1 } else { k }, (x0 + x1) * 0.5, (y0 + y1) * 0.5)
 }
 
+priv fn dot_radius(n: GraphNode, dot: f32) -> f32 {
+    let d = n.degree.to_f32()
+    (3.5 + (if d > 12.0 { 12.0 } else { d }) * 0.55) * dot
+}
+
 /// The note whose dot is nearest to a point, within `reach`.
 priv fn node_at(nodes: Vec<GraphNode>, x: f32, y: f32, reach: f32) -> Option<u64> {
     let best = reach * reach
@@ -174,6 +179,32 @@ priv fn node_at(nodes: Vec<GraphNode>, x: f32, y: f32, reach: f32) -> Option<u64
         if d <= best { best = d; hit = .Some(n.note_idx) }
     }
     hit
+}
+
+/// Which dots get a title: best linked first, skipping any that would cover another title.
+/// `at` holds the middle of each title.
+priv fn pick_labels(nodes: Vec<GraphNode>, at: Vec<(f32, f32)>, widths: Vec<f32>, w: f32, h: f32) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..nodes.len() {
+        if at[i].0 > 20.0 && at[i].0 < w - 20.0 && at[i].1 > 0.0 && at[i].1 < h { order.push(i) }
+    }
+    order.sort_by({ a, b => nodes[b].degree.cmp(nodes[a].degree) })
+    let out: Vec<u64> = []
+    for i in order {
+        let free = true
+        for j in out {
+            if (at[i].0 - at[j].0).abs() < (widths[i] + widths[j]) * 0.5 && (at[i].1 - at[j].1).abs() < 15.0 { free = false; break }
+        }
+        if free { out.push(i) }
+    }
+    out
+}
+
+test "titles go to the best linked dots and never overlap" {
+    let nodes: Vec<GraphNode> = []
+    for d in [1u64, 5, 2] { nodes.push(GraphNode { note_idx: 0, x: 0.0, y: 0.0, degree: d, color: ui.Color.clear() }) }
+    let got = pick_labels(nodes, [(100.0, 50.0), (110.0, 55.0), (300.0, 50.0)], [80.0, 80.0, 80.0], 400.0, 100.0)
+    assert(got.len() == 2 && got[0] == 1 && got[1] == 2)
 }
 
 test "the graph fits its box and is centred" {
@@ -225,6 +256,8 @@ pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette, all_w: f32, all_
         animate: true,
     })
 
+    let st_name = v.style(ui.Style { color: .Some(p.subtext), font: ui.Font.aligned(11.0, 0, ui.TextAlign.Center) })
+    let st_name_on = v.style(ui.Style { color: .Some(p.text), font: ui.Font.aligned(12.0, 1, ui.TextAlign.Center) })
     let g = s.graph
     let cur_ni = active_note_idx(s)
     let edge_col = p.surface1
@@ -233,49 +266,48 @@ pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette, all_w: f32, all_
     v.col("graph_view", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
         v.row("gv_hdr", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, justify: .SpaceBetween, align: .Center }) { mut v =>
             v.row("gv_hl", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                v.text("gv_cnt", "${g.nodes.len()} nodes · ${g.edges.len()} links · drag to move · click a dot to open it", st_meta)
+                v.text("gv_cnt", "${g.nodes.len()} nodes · ${g.edges.len()} links · click a dot to open it · drag to move · scroll to zoom", st_meta)
             }
             v.row("gv_hr", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 v.button_styled("gv_orph", if g.show_orphans { "Orphans: On" } else { "Orphans: Off" }, if g.show_orphans { st_btn_on } else { st_btn }, Msg.ToggleGraphOrphans)
-                v.button_styled("gv_zm", "−", st_btn, Msg.GraphZoom { factor: 0.8 })
+                v.button_styled("gv_zm", "−", st_btn, Msg.GraphZoom { factor: 0.8, x: 0.0, y: 0.0 })
                 v.button_styled("gv_zr", "Reset", st_btn, Msg.GraphReset)
-                v.button_styled("gv_zp", "+", st_btn, Msg.GraphZoom { factor: 1.25 })
+                v.button_styled("gv_zp", "+", st_btn, Msg.GraphZoom { factor: 1.25, x: 0.0, y: 0.0 })
             }
         }
 
         v.row("gv_body", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
-            // Metal GPU Canvas
+            let nodes = g.nodes.clone()
+            let edges = g.edges.clone()
+            let (fit, mx, my) = fit_graph(nodes, w, h)
+            let zoom = g.zoom * fit
+            let cx = w * 0.5 + g.pan_x - mx * zoom
+            let cy = h * 0.5 + g.pan_y - my * zoom
+            let size = ui.Size { w: w, h: h }
+            // A hovered dot stands out with the notes it links to; the rest step back.
+            let hover = s.graph_hover
+            let lit: Vec<bool> = []
+            for n in nodes { lit.push(hover is .None || hover == .Some(n.note_idx)) }
+            if hover is .Some(hn) {
+                for (a, b) in edges {
+                    if nodes[a].note_idx == hn { lit[b] = true }
+                    if nodes[b].note_idx == hn { lit[a] = true }
+                }
+            }
             v.row("gv_cwrap", ui.Box { w: .Fill, h: .Fill, style: st_canvas_box }) { mut v =>
-                let nodes = g.nodes.clone()
-                let edges = g.edges.clone()
-                let (fit, mx, my) = fit_graph(nodes, w, h)
-                let zoom = g.zoom * fit
-                let cx = w * 0.5 + g.pan_x - mx * zoom
-                let cy = h * 0.5 + g.pan_y - my * zoom
-                let size = ui.Size { w: w, h: h }
-                v.on_drag({ ev =>
-                    let still = ev.dx * ev.dx + ev.dy * ev.dy < 16.0
-                    match ev.kind {
-                        .Start => .Some(Msg.GraphPan { dx: 0.0, dy: 0.0, start: true })
-                        .Move => .Some(Msg.GraphPan { dx: ev.dx, dy: ev.dy, start: false })
-                        .End => {
-                            if !still { return .None }
-                            let hit = node_at(nodes, (ev.x - ev.rect.x - cx) / zoom, (ev.y - ev.rect.y - cy) / zoom, 12.0 / zoom)
-                            if hit is .Some(ni) { .Some(Msg.OpenFromGraph { idx: ni }) } else { .None }
-                        }
-                        _ => .None
-                    }
-                })
                 let dot = if zoom > 1.4 { 1.4 } else if zoom < 0.6 { 0.6 } else { zoom }
                 v.stack("gv_layers", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
                     for part in 0..(edges.len() + CANVAS_STROKES - 1) / CANVAS_STROKES {
                         v.canvas_static("gv_e$part", size) { mut c =>
                             let edge_st = ui.canvas.StrokeStyle { ink: edge_col, width: 1.2 }
+                            let edge_dim = ui.canvas.StrokeStyle { ink: edge_col.with_alpha(0.35), width: 1.2 }
+                            let edge_hot = ui.canvas.StrokeStyle { ink: ring_col, width: 1.6 }
                             for ei in part * CANVAS_STROKES..std.num.min((part + 1) * CANVAS_STROKES, edges.len()) {
                                 let (a, b) = edges[ei]
                                 let pa = ui.canvas.Pt { x: cx + nodes[a].x * zoom, y: cy + nodes[a].y * zoom }
                                 let pb = ui.canvas.Pt { x: cx + nodes[b].x * zoom, y: cy + nodes[b].y * zoom }
-                                c.line(pa, pb, edge_st)
+                                let own = hover == .Some(nodes[a].note_idx) || hover == .Some(nodes[b].note_idx)
+                                c.line(pa, pb, if own { edge_hot } else if hover is .None { edge_st } else { edge_dim })
                             }
                         }
                     }
@@ -286,16 +318,62 @@ pub fn draw_graph_view(mut v: ui.View<Msg>, s: App, p: Palette, all_w: f32, all_
                             for i in part * per..std.num.min((part + 1) * per, nodes.len()) {
                                 let nd = nodes[i]
                                 let at = ui.canvas.Pt { x: cx + nd.x * zoom, y: cy + nd.y * zoom }
-                                let deg_f = nd.degree.to_f32()
-                                let rad = (3.5 + (if deg_f > 12.0 { 12.0 } else { deg_f }) * 0.55) * dot
+                                let rad = dot_radius(nd, dot)
                                 // An arc as wide as its radius is a filled, smooth circle.
-                                c.arc(at, rad * 0.5, 0.0, 6.2831853, ui.canvas.StrokeStyle { ink: nd.color, width: rad })
+                                c.arc(at, rad * 0.5, 0.0, 6.2831853, ui.canvas.StrokeStyle { ink: if lit[i] { nd.color } else { nd.color.with_alpha(0.25) }, width: rad })
                                 if nd.note_idx == cur_ni {
                                     c.arc(at, rad + 3.5, 0.0, 6.2831853, ui.canvas.StrokeStyle { ink: ring_col, width: 2.0 })
                                 }
                             }
                         }
                     }
+                    let at: Vec<(f32, f32)> = []
+                    let names: Vec<str> = []
+                    let widths: Vec<f32> = []
+                    for nd in nodes {
+                        at.push((cx + nd.x * zoom, cy + nd.y * zoom + dot_radius(nd, dot) + 10.0))
+                        let title = if nd.note_idx < s.vault.notes.len() { s.vault.notes[nd.note_idx].title.clone() } else { "" }
+                        let name: str = if title.len() > 28 { "${title[0..utf8_floor(title, 26)].trim()}…" } else { title }
+                        widths.push(name.len().to_f32() * 6.0 + 10.0)
+                        names.push(move name)
+                    }
+                    let shown = pick_labels(nodes, at, widths, w, h)
+                    if hover is .Some(_) {
+                        // Only the titles that matter now, all of them.
+                        shown = []
+                        for i in 0..nodes.len() { if lit[i] { shown.push(i) } }
+                    }
+                    for i in shown {
+                        let half = std.num.min(100.0, std.num.min(at[i].0, w - at[i].0))
+                        if half < 20.0 || at[i].1 < 8.0 || at[i].1 > h - 8.0 { continue }
+                        let main = hover == .Some(nodes[i].note_idx)
+                        v.row("gl_$i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: at[i].0 - half, top: at[i].1 - 8.0 } }) { mut v =>
+                            v.text_box("t", names[i], .Fixed { pt: half * 2.0 }, .Fixed { pt: 16.0 }, if main { st_name_on } else { st_name })
+                        }
+                    }
+                }
+            }
+            v.on_input { move e =>
+                let hit = node_at(nodes, (e.x - cx) / zoom, (e.y - cy) / zoom, 14.0 / zoom)
+                match e.kind {
+                    .Down { button, clicks: _ } => if button == .Left { .Send(Msg.GraphPress { x: e.x, y: e.y }) } else { .Pass }
+                    .Move => {
+                        if s.graph_press is .Some(_) { return .Send(Msg.GraphPan { x: e.x, y: e.y }) }
+                        if hit != hover { .Send(Msg.GraphHover { note: hit }) } else { .Pass }
+                    }
+                    .Up { button: _ } => {
+                        let .Some(z) = s.graph_press else { return .Pass }
+                        let far = (e.x - z.0) * (e.x - z.0) + (e.y - z.1) * (e.y - z.1)
+                        // Hands shake: up to 10 points is still a click.
+                        .Send(Msg.GraphRelease { note: if far < 100.0 { hit } else { .None } })
+                    }
+                    .Cancel => .Send(Msg.GraphRelease { note: .None })
+                    .Leave => if hover is .Some(_) { .Send(Msg.GraphHover { note: .None }) } else { .Pass }
+                    .Wheel { dx: _, dy, precise } => {
+                        let k = 1.0 - dy * (if precise { 0.004 } else { 0.02 })
+                        .Send(Msg.GraphZoom { factor: if k < 0.7 { 0.7 } else if k > 1.4 { 1.4 } else { k }, x: e.x - w * 0.5, y: e.y - h * 0.5 })
+                    }
+                    _ => .Pass
                 }
             }
 

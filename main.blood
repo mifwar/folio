@@ -57,6 +57,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         autosave(mut s)
                         return
                     }
+                    if msg is .GraphHover { note } {
+                        // Same: looking around must not disturb what is open beside the graph.
+                        s.graph_hover = note
+                        return
+                    }
                     let pid = active_pane_id(s)
                     let was = (pid, active_note_idx(s), s.editor_line, s.editor_col)
                     let path = if was.1 < s.vault.notes.len() { s.vault.notes[was.1].rel_path.clone() } else { "" }
@@ -115,6 +120,8 @@ pub fn new_app(move vault: Vault, move home: str, move keys: KeyConfig, move boo
         graph_pane: 0,
         show_graph: false,
         drag_base: (0.0, 0.0),
+        graph_press: .None,
+        graph_hover: .None,
         graph: move init_graph,
         panes: [new_pane(start_idx, .Preview, start_body)],
         active_pane: 0,
@@ -810,19 +817,38 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             let next_o = !s.graph.show_orphans
             refresh_graph(mut s, next_o)
         }
-        Msg.GraphZoom { factor } => {
+        Msg.GraphZoom { factor, x, y } => {
             let nz = s.graph.zoom * factor
-            s.graph.zoom = if nz < 0.3 { 0.3 } else if nz > 4.0 { 4.0 } else { nz }
+            let to = if nz < 0.3 { 0.3 } else if nz > 8.0 { 8.0 } else { nz }
+            let k = to / s.graph.zoom
+            s.graph.zoom = to
+            s.graph.pan_x = x - (x - s.graph.pan_x) * k
+            s.graph.pan_y = y - (y - s.graph.pan_y) * k
         }
         Msg.GraphReset => {
             s.graph.zoom = 1.0
             s.graph.pan_x = 0.0
             s.graph.pan_y = 0.0
         }
-        Msg.GraphPan { dx, dy, start } => {
-            if start { s.drag_base = (s.graph.pan_x, s.graph.pan_y) }
-            s.graph.pan_x = s.drag_base.0 + dx
-            s.graph.pan_y = s.drag_base.1 + dy
+        Msg.GraphHover { note } => { s.graph_hover = note }
+        Msg.GraphPress { x, y } => {
+            s.graph_press = .Some((x, y))
+            s.drag_base = (s.graph.pan_x, s.graph.pan_y)
+        }
+        Msg.GraphPan { x, y } => {
+            if s.graph_press is .Some(at) {
+                s.graph.pan_x = s.drag_base.0 + x - at.0
+                s.graph.pan_y = s.drag_base.1 + y - at.1
+            }
+        }
+        Msg.GraphRelease { note } => {
+            s.graph_press = .None
+            if note is .Some(idx) {
+                // A click that shook a little still moved the graph.
+                s.graph.pan_x = s.drag_base.0
+                s.graph.pan_y = s.drag_base.1
+                cmds.send(Msg.OpenFromGraph { idx: idx })
+            }
         }
         Msg.OpenFromGraph { idx } => {
             if idx >= s.vault.notes.len() { return }
