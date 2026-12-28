@@ -1,0 +1,440 @@
+namespace folio
+
+// Colours for fenced code blocks: a small lexer per line, not a parser. It knows comments, strings,
+// numbers, keywords, calls and names for the languages below; anything else stays plain.
+
+@derive(Copy, std.Eq)
+pub enum Lang {
+    Plain
+    Js
+    C
+    Java
+    Rust
+    Go
+    Swift
+    Py
+    Ruby
+    Lua
+    Sh
+    Sql
+    Json
+    Yaml
+    Toml
+    Html
+    Css
+    Diff
+    Md
+    Blood
+}
+
+/// What is still open at the start of a line.
+@derive(Copy, std.Eq)
+pub enum Open {
+    Nothing
+    Comment
+    Tick
+    Triple
+    TripleSingle
+}
+
+@derive(Copy, std.Eq)
+pub struct LexAt {
+    pub lang: Lang
+    pub open: Open
+}
+
+/// Language of an opening fence such as "```ts title=x".
+pub fn fence_lang(fence: str) -> Lang {
+    let t = fence.trim()
+    let a: u64 = 0
+    while a < t.len() && (t.byte(a) == '`' || t.byte(a) == ' ' || t.byte(a) == '{' || t.byte(a) == '.') { a += 1 }
+    let b = a
+    while b < t.len() && t.byte(b) != ' ' && t.byte(b) != ',' && t.byte(b) != '{' && t.byte(b) != '}' && t.byte(b) != ':' { b += 1 }
+    let name = t[a..b]
+    if one_of("js jsx ts tsx mjs cjs javascript typescript javascriptreact typescriptreact node", name) { return .Js }
+    if one_of("c h cpp c++ cc hpp objc objective-c m glsl", name) { return .C }
+    if one_of("java kotlin kt kts scala cs csharp c# dart php", name) { return .Java }
+    if one_of("rust rs", name) { return .Rust }
+    if one_of("go golang", name) { return .Go }
+    if one_of("swift", name) { return .Swift }
+    if one_of("py python python3", name) { return .Py }
+    if one_of("rb ruby", name) { return .Ruby }
+    if one_of("lua", name) { return .Lua }
+    if one_of("sh bash zsh shell console fish dockerfile makefile", name) { return .Sh }
+    if one_of("sql mysql postgres postgresql psql sqlite", name) { return .Sql }
+    if one_of("json json5 jsonc", name) { return .Json }
+    if one_of("yaml yml", name) { return .Yaml }
+    if one_of("toml ini conf cfg env", name) { return .Toml }
+    if one_of("html xml svg vue svelte handlebars hbs", name) { return .Html }
+    if one_of("css scss sass less", name) { return .Css }
+    if one_of("diff patch", name) { return .Diff }
+    if one_of("md markdown mdx", name) { return .Md }
+    if one_of("blood", name) { return .Blood }
+    .Plain
+}
+
+priv fn low(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32u8 } else { b } }
+
+/// Whether `w` is one of the space-separated `list` (lower case), whatever the case of `w`.
+priv fn one_of(list: str, w: str) -> bool { listed(list, w, true) }
+
+priv fn listed(list: str, w: str, any_case: bool) -> bool {
+    let n = w.len()
+    let i: u64 = 0
+    while n > 0 && i + n <= list.len() {
+        let k: u64 = 0
+        while k < n && list.byte(i + k) == (if any_case { low(w.byte(k)) } else { w.byte(k) }) { k += 1 }
+        if k == n && (i + n == list.len() || list.byte(i + n) == ' ') { return true }
+        while i < list.len() && list.byte(i) != ' ' { i += 1 }
+        i += 1
+    }
+    false
+}
+
+priv fn keywords(lang: Lang) -> str {
+    match lang {
+        .Js => "abstract as async await break case catch class const continue debugger declare default delete do else enum export extends finally for from function get if implements import in infer instanceof interface keyof let namespace new of private protected public readonly return satisfies set static super switch this throw try type typeof var void while with yield"
+        .C => "alignas auto break case catch class const constexpr continue default delete do else enum explicit extern final for friend goto if inline namespace new noexcept nullptr operator override private protected public register restrict return sizeof static struct switch template this throw try typedef typename union using virtual volatile while"
+        .Java => "abstract as async await base break by case catch class companion const continue data default do else enum extends extension final finally for foreach fun function get if implements import in init instanceof interface internal is lateinit let match mixin namespace new null object open operator out override package private protected public readonly record required return sealed set static struct super suspend switch synchronized this throw throws trait try typealias use using val var virtual volatile when where while with yield"
+        .Rust => "as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod move mut pub ref return self static struct super trait type unsafe use where while"
+        .Go => "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var"
+        .Swift => "actor any as associatedtype async await break case catch class continue default defer deinit do else enum extension fallthrough fileprivate final for func guard if import in init inout internal is lazy let mutating nonisolated open operator override private protocol public repeat rethrows return self some static struct subscript super switch throw throws try typealias unowned var weak where while"
+        .Py => "and as assert async await break case class continue def del elif else except finally for from global if import in is lambda match nonlocal not or pass raise return self try while with yield"
+        .Ruby => "alias and begin break case class def defined? do else elsif end ensure extend for if in include module next not or private protected public raise redo require require_relative rescue retry return self super then undef unless until when while yield"
+        .Lua => "and break do else elseif end for function goto if in local not or repeat return then until while"
+        .Sh => "alias break case continue do done elif else esac exit export fi for function if in local readonly return set shift source then trap unset until while"
+        .Sql => "add all alter and as asc begin between by case check column commit constraint create cross database default delete desc distinct drop else end except exists foreign from full function group having if in index inner insert intersect into is join key left like limit not offset on or order outer over partition primary references replace returning right rollback select set table then transaction trigger union unique update using values view when where with"
+        .Blood => "as break catch const continue defer else enum errdefer fail fails fn for if impl in is let match move mut namespace needs priv provide pub return struct test trait try type use while"
+        _ => ""
+    }
+}
+
+priv fn constants(lang: Lang) -> str {
+    match lang {
+        .Js => "true false null undefined NaN Infinity"
+        .C => "true false NULL nullptr"
+        .Java => "true false null"
+        .Rust => "true false"
+        .Go => "true false nil iota"
+        .Swift => "true false nil"
+        .Py => "True False None"
+        .Ruby | .Lua => "true false nil"
+        .Sh => "true false"
+        .Sql => "true false null"
+        .Json | .Toml => "true false null"
+        .Yaml => "true false null yes no on off"
+        .Blood => "true false"
+        _ => ""
+    }
+}
+
+priv fn type_names(lang: Lang) -> str {
+    match lang {
+        .Js => "any bigint boolean never number object string symbol unknown"
+        .C => "bool char double float half id int int8_t int16_t int32_t int64_t long short signed size_t ssize_t uint uint8_t uint16_t uint32_t uint64_t unsigned vec2 vec3 vec4 mat3 mat4 void wchar_t"
+        .Java => "bool boolean byte char decimal double dynamic float int long sbyte short string uint ulong ushort void"
+        .Rust => "bool char f32 f64 i8 i16 i32 i64 i128 isize str u8 u16 u32 u64 u128 usize"
+        .Go => "any bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr"
+        .Py => "bool bytes dict float frozenset int list object set str tuple"
+        .Sql => "bigint blob boolean char date decimal float int integer json jsonb numeric real serial smallint text time timestamp timestamptz uuid varchar"
+        .Blood => "bool f32 f64 i8 i16 i32 i64 str u8 u16 u32 u64"
+        _ => ""
+    }
+}
+
+priv fn at_text(s: str, i: u64, pat: str) -> bool {
+    i + pat.len() <= s.len() && find_in(s, pat, i, i + pat.len()) == i
+}
+
+priv fn name_byte(b: u8, lang: Lang) -> bool {
+    is_word_byte(b) || b >= 0x80u8 || (b == '$' && lang == .Js) || (b == '-' && (lang == .Css || lang == .Html || lang == .Yaml || lang == .Toml || lang == .Sh))
+}
+
+priv fn hash_comments(lang: Lang) -> bool {
+    lang == .Py || lang == .Ruby || lang == .Sh || lang == .Yaml || lang == .Toml
+}
+
+priv fn slash_comments(lang: Lang) -> bool {
+    lang == .Js || lang == .C || lang == .Java || lang == .Rust || lang == .Go || lang == .Swift || lang == .Json || lang == .Blood
+}
+
+/// Where the text opened before `from` ends, closing it, else the end of the line.
+priv fn close_open(s: str, from: u64, lang: Lang, mut open: Open) -> u64 {
+    let end = match open {
+        .Comment => if lang == .Html { "-->" } else if lang == .Lua { "]]" } else { "*/" }
+        .Tick => "`"
+        .Triple => "\"\"\""
+        _ => "'''"
+    }
+    let i = from
+    while i < s.len() {
+        if at_text(s, i, end) {
+            open = .Nothing
+            return i + end.len()
+        }
+        i += if open == .Tick && s.byte(i) == '\\' { 2u64 } else { 1u64 }
+    }
+    s.len()
+}
+
+/// End of the string starting at `i`, on this line.
+priv fn string_end(s: str, i: u64) -> u64 {
+    let q = s.byte(i)
+    let j = i + 1
+    while j < s.len() {
+        if s.byte(j) == '\\' { j += 2; continue }
+        if s.byte(j) == q { return j + 1 }
+        j += 1
+    }
+    s.len()
+}
+
+priv fn past_spaces(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
+    i
+}
+
+/// Spans that cover every byte of one line of code. `open` carries comments and strings across lines.
+pub fn code_spans(s: str, lang: Lang, mut open: Open) -> Vec<Span> {
+    let n = s.len()
+    let out: Vec<Span> = []
+    if n == 0 { return out }
+    let start = past_spaces(s, 0)
+    let whole = SpanKind.Plain
+    if lang == .Diff {
+        whole = if s.starts_with("@@") || s.starts_with("diff ") { SpanKind.Key } else if s.starts_with("+++") || s.starts_with("---") { SpanKind.Com }
+            else if s.starts_with("+") { SpanKind.Str } else if s.starts_with("-") { SpanKind.Num } else { SpanKind.Plain }
+    } else if lang == .Md {
+        whole = if start < n && s.byte(start) == '#' { SpanKind.Fn } else if start < n && s.byte(start) == '>' { SpanKind.Com } else { SpanKind.Plain }
+    }
+    if lang == .Plain || lang == .Diff || whole != .Plain {
+        out.push(span(0, n, whole))
+        return out
+    }
+    let i: u64 = 0
+    let seg: u64 = 0
+    // Inside `<tag ...>`: names are attributes.
+    let in_tag = false
+    let is_rule = lang == .Css && s.trim().ends_with("{")
+    while i < n {
+        let b = s.byte(i)
+        let to = i
+        let kind = SpanKind.Plain
+        if open != .Nothing {
+            kind = if open == .Comment { SpanKind.Com } else { SpanKind.Str }
+            to = close_open(s, i, lang, mut open)
+        } else if (slash_comments(lang) && at_text(s, i, "//"))
+            || (hash_comments(lang) && b == '#' && (i == 0 || s.byte(i - 1) == ' ' || s.byte(i - 1) == '\t'))
+            || (lang == .Toml && b == ';' && i == start)
+            || ((lang == .Sql || lang == .Lua) && at_text(s, i, "--") && !at_text(s, i, "--[[")) {
+            kind = .Com
+            to = n
+        } else if ((slash_comments(lang) || lang == .Css || lang == .Sql) && at_text(s, i, "/*")) || (lang == .Lua && at_text(s, i, "--[[")) || (lang == .Html && at_text(s, i, "<!--")) {
+            kind = .Com
+            open = .Comment
+            to = close_open(s, i + (if lang == .Lua || lang == .Html { 4u64 } else { 2u64 }), lang, mut open)
+        } else if (lang == .Py || lang == .Toml || lang == .Swift || lang == .Java) && at_text(s, i, "\"\"\"") {
+            kind = .Str
+            open = .Triple
+            to = close_open(s, i + 3, lang, mut open)
+        } else if (lang == .Py || lang == .Toml) && at_text(s, i, "'''") {
+            kind = .Str
+            open = .TripleSingle
+            to = close_open(s, i + 3, lang, mut open)
+        } else if b == '`' && (lang == .Js || lang == .Go) {
+            kind = .Str
+            open = .Tick
+            to = close_open(s, i + 1, lang, mut open)
+        } else if b == '`' && (lang == .Md || lang == .Sql || lang == .Sh) {
+            kind = .Str
+            to = string_end(s, i)
+        } else if b == '"' && lang != .Md && (lang != .Html || in_tag) {
+            to = string_end(s, i)
+            let after = past_spaces(s, to)
+            kind = if (lang == .Json || lang == .Yaml) && after < n && s.byte(after) == ':' { SpanKind.Prop } else { SpanKind.Str }
+        } else if b == '\'' && lang != .Md && (lang != .Html || in_tag) {
+            let e = string_end(s, i)
+            // `'a` is a lifetime, not the start of a string.
+            let one = lang != .Rust || (i + 1 < n && s.byte(i + 1) == '\\') || e <= utf8_next(s, i + 1) + 1
+            // A plain word before it makes it an apostrophe (`it's`).
+            if one && s.byte(e - 1) == '\'' && e > i + 1 && (i == 0 || !is_word_byte(s.byte(i - 1)) || lang == .Py) {
+                kind = .Str
+                to = e
+            }
+        } else if (lang == .Html || lang == .Js) && b == '<' && (i == 0 || !name_byte(s.byte(i - 1), lang) || at_text(s, i, "</") || lang == .Html) {
+            // `<div`, `</div`; after a name it is a comparison or a type parameter.
+            let a = if i + 1 < n && s.byte(i + 1) == '/' { i + 2 } else { i + 1 }
+            let e = a
+            while e < n && (name_byte(s.byte(e), .Html) || s.byte(e) == '.') { e += 1 }
+            if e > a && !(s.byte(a) >= '0' && s.byte(a) <= '9') {
+                if i > seg { out.push(span(seg, i, .Plain)) }
+                out.push(span(i, a, .Plain))
+                seg = a
+                i = a
+                kind = .Prop
+                to = e
+                in_tag = true
+            }
+        } else if b == '>' && in_tag && !(i > 0 && s.byte(i - 1) == '=') {
+            in_tag = false
+        } else if b == '@' && lang != .Html && lang != .Md && lang != .Sh && i + 1 < n && is_word_byte(s.byte(i + 1)) {
+            kind = .Key
+            to = i + 1
+            while to < n && name_byte(s.byte(to), lang) { to += 1 }
+        } else if b == '#' && i + 1 < n && ((lang == .C && i == start) || lang == .Css) {
+            // `#include`, and in CSS `#fff` or `#id`.
+            kind = if lang == .C { SpanKind.Key } else if is_rule { SpanKind.Type } else { SpanKind.Num }
+            to = i + 1
+            while to < n && name_byte(s.byte(to), lang) { to += 1 }
+        } else if b == '$' && lang == .Sh && i + 1 < n {
+            kind = .Prop
+            to = i + 1
+            if s.byte(to) == '{' { while to < n && s.byte(to - 1) != '}' { to += 1 } }
+            else { while to < n && is_word_byte(s.byte(to)) { to += 1 } }
+            if to == i + 1 { to = i; kind = .Plain }
+        } else if b >= '0' && b <= '9' && lang != .Html && lang != .Md {
+            kind = .Num
+            to = i + 1
+            while to < n && (is_word_byte(s.byte(to)) || s.byte(to) == '%' && lang == .Css || (s.byte(to) == '.' && to + 1 < n && s.byte(to + 1) >= '0' && s.byte(to + 1) <= '9')) { to += 1 }
+        } else if lang != .Md && name_byte(b, lang) && b != '-' {
+            to = i + 1
+            while to < n && name_byte(s.byte(to), lang) { to += 1 }
+            kind = word_kind(s, i, to, lang, start, in_tag, is_rule)
+            if kind == .Plain {
+                i = to
+                continue
+            }
+        }
+        if to == i {
+            i += 1
+            continue
+        }
+        if to > n { to = n }
+        if i > seg { out.push(span(seg, i, .Plain)) }
+        out.push(span(i, to, kind))
+        i = to
+        seg = to
+    }
+    if n > seg { out.push(span(seg, n, .Plain)) }
+    out
+}
+
+priv fn word_kind(s: str, a: u64, b: u64, lang: Lang, start: u64, in_tag: bool, is_rule: bool) -> SpanKind {
+    let n = s.len()
+    let w = s[a..b]
+    let after = past_spaces(s, b)
+    let next = if after < n { s.byte(after) } else { 0u8 }
+    let before = if a > 0 { s.byte(a - 1) } else { 0u8 }
+    if lang == .Html { return if in_tag { SpanKind.Type } else { SpanKind.Plain } }
+    if in_tag && next == '=' && before != '{' { return .Type }
+    if lang == .Css {
+        if is_rule { return if before == ':' { SpanKind.Key } else { SpanKind.Type } }
+        if next == ':' { return .Prop }
+        return if next == '(' { SpanKind.Fn } else if w == "important" { SpanKind.Key } else { SpanKind.Plain }
+    }
+    if lang == .Yaml || lang == .Toml {
+        // The key, or a constant; the rest is free text.
+        let lead = start
+        while lead + 1 < n && s.byte(lead) == '-' && s.byte(lead + 1) == ' ' { lead = past_spaces(s, lead + 1) }
+        if lang == .Yaml && next == ':' && a == lead && (after + 1 == n || s.byte(after + 1) == ' ') { return .Prop }
+        if lang == .Toml && (next == '=' && a == lead) { return .Prop }
+        if lang == .Toml && s.byte(start) == '[' { return .Type }
+        let alone = after == n || next == '#' || next == ',' || next == ']' || next == '}'
+        let k = a
+        while k > 0 && s.byte(k - 1) == ' ' { k -= 1 }
+        let value = k == 0 || s.byte(k - 1) == ':' || s.byte(k - 1) == '-' || s.byte(k - 1) == '=' || s.byte(k - 1) == '[' || s.byte(k - 1) == ','
+        return if alone && value && listed(constants(lang), w, false) { SpanKind.Num } else { SpanKind.Plain }
+    }
+    // `a.type` is a field, not a keyword. `..end` is a range.
+    let field = before == '.' && !(a > 1 && s.byte(a - 2) == '.')
+    let any_case = lang == .Sql
+    if !field {
+        if listed(constants(lang), w, any_case) { return .Num }
+        // `{ type: x }` names a field too.
+        if !(lang == .Js && next == ':' && w != "default") && (listed(keywords(lang), w, any_case) || (lang == .Sh && a == start && is_docker(w))) { return .Key }
+        if next != '(' && listed(type_names(lang), w, any_case) { return .Type }
+    }
+    if lang == .Sh { return if a == start && next != '=' { SpanKind.Fn } else if next == '=' && b == after { SpanKind.Prop } else { SpanKind.Plain } }
+    if next == '(' && b == after { return .Fn }
+    let c = w.byte(0)
+    if c >= 'A' && c <= 'Z' && lang != .Sql { return .Type }
+    .Plain
+}
+
+/// Dockerfile instructions, which are only keywords in capitals.
+priv fn is_docker(w: str) -> bool {
+    listed("ADD ARG CMD COPY ENTRYPOINT ENV EXPOSE FROM RUN USER VOLUME WORKDIR", w, false)
+}
+
+priv fn shown_kinds(s: str, lang: Lang) -> str {
+    let open = Open.Nothing
+    let out = ""
+    for sp in code_spans(s, lang, mut open) {
+        let t = s[sp.a..sp.b]
+        out = match sp.kind {
+            .Key => "$out<k:$t>"
+            .Str => "$out<s:$t>"
+            .Num => "$out<n:$t>"
+            .Com => "$out<c:$t>"
+            .Fn => "$out<f:$t>"
+            .Type => "$out<t:$t>"
+            .Prop => "$out<p:$t>"
+            _ => "$out$t"
+        }
+    }
+    out
+}
+
+test "code is coloured by what each word is" {
+    assert shown_kinds("const x = foo(3, 'a\\'b') // hi", .Js) == "<k:const> x = <f:foo>(<n:3>, <s:'a\\'b'>) <c:// hi>"
+    assert shown_kinds("a.type = { type: null }", .Js) == "a.type = { type: <n:null> }"
+    assert shown_kinds("<Box id=\"a\">it's</Box>", .Js) == "<<p:Box> <t:id>=<s:\"a\">>it's</<p:Box>>"
+    assert shown_kinds("fn f<'a>(x: &'a str) -> u8 { 'x' }", .Rust) == "<k:fn> f<'a>(x: &'a <t:str>) -> <t:u8> { <s:'x'> }"
+    assert shown_kinds("- name: it's on # ok", .Yaml) == "- <p:name>: it's on <c:# ok>"
+    assert shown_kinds("on: true", .Yaml) == "<p:on>: <n:true>"
+    assert shown_kinds("{ \"a\": \"b\" }", .Json) == "{ <p:\"a\">: <s:\"b\"> }"
+    assert shown_kinds("  color: #fff;", .Css) == "  <p:color>: <n:#fff>;"
+    assert shown_kinds("git push \"$$x\" $$HOME", .Sh) == "<f:git> push <s:\"$$x\"> <p:$$HOME>"
+    assert shown_kinds("git add from", .Sh) == "<f:git> add from" && shown_kinds("RUN ls", .Sh) == "<k:RUN> ls"
+    assert shown_kinds("SELECT id FROM t", .Sql) == "<k:SELECT> id <k:FROM> t"
+    assert shown_kinds("int x = 3", .Plain) == "int x = 3"
+}
+
+test "the fence names the language, whatever comes after it" {
+    assert fence_lang("```TS title=\"a\"") == .Js
+    assert fence_lang("  ```python") == .Py
+    assert fence_lang("```") == .Plain
+    assert fence_lang("```dataview") == .Plain
+    assert fence_lang("```j") == .Plain
+}
+
+test "comments and strings go on over lines" {
+    let open = Open.Nothing
+    let _ = code_spans("a /* b", .Js, mut open)
+    assert open == .Comment
+    let mid = code_spans("still", .Js, mut open)
+    assert mid.len() == 1 && mid[0].kind == .Com
+    let last = code_spans("end */ let", .Js, mut open)
+    assert open == .Nothing && last[0].b == 6 && last[last.len() - 1].kind == .Key
+    let _ = code_spans("x = `a", .Js, mut open)
+    assert open == .Tick
+}
+
+test "code spans cover every byte in order, in every language" {
+    let langs: Vec<Lang> = [.Plain, .Js, .C, .Java, .Rust, .Go, .Swift, .Py, .Ruby, .Lua, .Sh, .Sql, .Json, .Yaml, .Toml, .Html, .Css, .Diff, .Md, .Blood]
+    for lang in langs {
+        for s in ["", "'", "\"\\", "`\\", "/*", "--[[", "<!-- é", "</", "<a b='c' d>é</a>", "$$", "$${", "$${x", "#", "@", "'é'", "'\\", "1.2.3..4", "it's 5% ü", "\"\"\"", "'''a'''", "- ", "- -", "[x]", "+a", "# é", "`é` ", "a: - #"] {
+            for first in [Open.Nothing, Open.Comment, Open.Tick, Open.Triple] {
+                let open = first
+                let at: u64 = 0
+                for sp in code_spans(s, lang, mut open) {
+                    assert sp.a == at && sp.b > sp.a
+                    assert s.is_char_boundary(sp.a) && s.is_char_boundary(sp.b)
+                    at = sp.b
+                }
+                assert at == s.len()
+            }
+        }
+    }
+}

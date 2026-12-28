@@ -6,6 +6,8 @@ pub struct KeyConfig {
     pub vault: str
     pub theme: str
     pub escape_seq: str
+    /// Typing `(` also types `)`.
+    pub auto_pairs: bool
     pub move_down: u32
     pub move_up: u32
     pub enter_insert: u32
@@ -25,6 +27,7 @@ pub fn default_key_config(path: str) -> KeyConfig {
         vault: "",
         theme: "mocha",
         escape_seq: "jk",
+        auto_pairs: true,
         move_down: 'j',
         move_up: 'k',
         enter_insert: 'i',
@@ -40,7 +43,7 @@ pub fn default_key_config(path: str) -> KeyConfig {
 }
 
 priv fn default_config_text() -> str {
-    "# Folio custom config & keybindings\n# Edit this file and press r (or ⌘R) in Folio to reload live.\n\n# Folder with your notes (restart Folio after changing it)\n# vault = ~/obsidian-vault\n\n# Colorscheme: mocha | tokyonight | gruvbox | nord | rosepine | latte\ntheme = mocha\n\n# Two-key sequence to exit INSERT mode (e.g. jk, jj, fd, or empty to disable)\nescape_seq = jk\n\n# NORMAL mode single-key bindings\nmove_down = j\nmove_up = k\nenter_insert = i\nnew_line_below = o\ndelete_line = x\ncycle_view = e\ntoggle_theme = t\ntoggle_zoom = z\nsearch = /\nhelp = ?\nreload = r\n"
+    "# Folio custom config & keybindings\n# Edit this file and press r (or ⌘R) in Folio to reload live.\n\n# Folder with your notes (restart Folio after changing it)\n# vault = ~/obsidian-vault\n\n# Colorscheme: mocha | tokyonight | gruvbox | nord | rosepine | latte\ntheme = mocha\n\n# Two-key sequence to exit INSERT mode (e.g. jk, jj, fd, or empty to disable)\nescape_seq = jk\n\n# Close brackets, quotes and code blocks while typing: on | off\nauto_pairs = on\n\n# NORMAL mode single-key bindings\nmove_down = j\nmove_up = k\nenter_insert = i\nnew_line_below = o\ndelete_line = x\ncycle_view = e\ntoggle_theme = t\ntoggle_zoom = z\nsearch = /\nhelp = ?\nreload = r\n"
 }
 
 priv fn first_codepoint(s: str, fallback: u32) -> u32 {
@@ -91,6 +94,7 @@ pub fn load_key_config(home: str) -> KeyConfig needs { std.sys.Fs } {
             if k == "vault" { cfg.vault = if val.starts_with("~/") { "$home${val[1..val.len()]}" } else { val.clone() } }
             else if k == "theme" || k == "colorscheme" { cfg.theme = normalize_theme(val) }
             else if k == "escape_seq" { cfg.escape_seq = val.clone() }
+            else if k == "auto_pairs" { cfg.auto_pairs = val != "off" }
             else if k == "move_down" { cfg.move_down = first_codepoint(val, cfg.move_down) }
             else if k == "move_up" { cfg.move_up = first_codepoint(val, cfg.move_up) }
             else if k == "enter_insert" { cfg.enter_insert = first_codepoint(val, cfg.enter_insert) }

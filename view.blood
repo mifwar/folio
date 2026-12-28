@@ -1,13 +1,14 @@
 namespace folio
 
-priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cmd_mode: bool, keys: KeyConfig, editing: bool) {
+priv fn bind_shortcuts(mut v: ui.View<Msg>, s: App, editing: bool) {
+    let keys = s.keys
     let none = ui.Mods {}
     let shift = ui.Mods { shift: true }
     let ctrl = ui.Mods { ctrl: true }
     let ctrl_shift = ui.Mods { ctrl: true, shift: true }
     let cmd = ui.Mods { cmd: true }
     let cmd_shift = ui.Mods { cmd: true, shift: true }
-    let typing = vim_insert || cmd_mode
+    let typing = s.vim_insert || s.cmd_mode
 
     // Personal Obsidian workflows (matching .obsidian/hotkeys.json!)
     v.key(.Char { ch: 'h' }, cmd, Msg.OpenHomepage)
@@ -60,6 +61,7 @@ priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cm
     v.key(.Char { ch: 'o' }, cmd, Msg.Pick { act: .Open })
     v.key(.Char { ch: 'o' }, cmd_shift, Msg.OpenExternal)
     v.key(.Char { ch: 'q' }, cmd, Msg.Quit)
+    v.key(.Char { ch: ',' }, cmd, Msg.OpenKeyConfig)
     v.key(.Char { ch: 'v' }, cmd_shift, Msg.ToggleVim)
     v.key(.Char { ch: 'd' }, cmd_shift, Msg.ToggleTheme)
 
@@ -70,13 +72,24 @@ priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cm
     v.key(.Char { ch: '5' }, cmd, Msg.SetFolder { folder: "03 Resources" })
     v.key(.Char { ch: '6' }, cmd, Msg.SetFolder { folder: "04 Archive" })
 
+    // The rest of a command such as `ciw`, `va(` or `Space w b`: any key but Escape goes to it.
+    if s.vim_mode && !typing && editing && wants_key(s.vim_pending) {
+        for i in 33u32..127u32 {
+            // The editor binds these: only its layout knows where a line is.
+            if s.vim_pending == "z" && (i == 'z' || i == 't' || i == 'b') { continue }
+            v.key(.Char { ch: i }, none, Msg.VimKey { ch: i })
+            v.key(.Char { ch: i }, shift, Msg.VimKey { ch: i })
+        }
+        return
+    }
+
     if !typing {
         v.key(.Char { ch: keys.help }, shift, Msg.ToggleHelp)
         v.key(.Char { ch: keys.help }, none, Msg.ToggleHelp)
         v.key(.Char { ch: keys.search }, none, Msg.FocusSearch)
     }
 
-    if vim_mode && !typing {
+    if s.vim_mode && !typing {
         v.key(.Char { ch: ':' }, shift, Msg.EnterCmdMode)
         v.key(.Char { ch: ':' }, none, Msg.EnterCmdMode)
         if !editing {
@@ -107,20 +120,39 @@ priv fn bind_shortcuts(mut v: ui.View<Msg>, vim_mode: bool, vim_insert: bool, cm
         v.key(.Char { ch: '$' }, none, Msg.VimMotion { kind: 2 })
         v.key(.Char { ch: 'w' }, none, Msg.VimMotion { kind: 5 })
         v.key(.Char { ch: 'b' }, none, Msg.VimMotion { kind: 6 })
+        v.key(.Char { ch: 'h' }, none, Msg.VimMotion { kind: 3 })
+        v.key(.Char { ch: 'l' }, none, Msg.VimMotion { kind: 4 })
+        v.key(.Char { ch: keys.delete_line }, none, Msg.DeleteChar)
+        if editing {
+            v.key(.Char { ch: 'v' }, none, Msg.VimKey { ch: 'v' })
+            v.key(.Char { ch: 'V' }, shift, Msg.VimKey { ch: 'V' })
+            v.key(.Char { ch: 'z' }, none, Msg.VimKey { ch: 'z' })
+            if s.sel is .Some(_) { v.key(.Space, none, Msg.VimKey { ch: ' ' }) }
+        }
+        if in_visual(s) {
+            // Keys that would do something else to the note, or leave it, do nothing here.
+            let own: [u32; 4] = ['i', 'a', 'o', 'e']
+            for ch in own { v.key(.Char { ch: ch }, none, Msg.VimKey { ch: ch }) }
+            v.key(.Char { ch: 'J' }, shift, Msg.VimKey { ch: 'J' })
+            v.key(.Char { ch: 'K' }, shift, Msg.VimKey { ch: 'K' })
+            return
+        }
         v.key(.Char { ch: 'D' }, shift, Msg.VimMotion { kind: 10 })
         v.key(.Char { ch: 'C' }, shift, Msg.VimMotion { kind: 11 })
-        v.key(.Char { ch: keys.enter_insert }, none, Msg.EnterInsert { after_new_line: false })
-        v.key(.Char { ch: 'a' }, none, Msg.VimMotion { kind: 9 })
+        if s.vim_pending == "d" || s.vim_pending == "c" || s.vim_pending == "y" {
+            v.key(.Char { ch: 'i' }, none, Msg.VimKey { ch: 'i' })
+            v.key(.Char { ch: 'a' }, none, Msg.VimKey { ch: 'a' })
+        } else {
+            v.key(.Char { ch: keys.enter_insert }, none, Msg.EnterInsert { after_new_line: false })
+            v.key(.Char { ch: 'a' }, none, Msg.VimMotion { kind: 9 })
+        }
         v.key(.Char { ch: 'A' }, shift, Msg.VimMotion { kind: 7 })
         v.key(.Char { ch: 'I' }, shift, Msg.VimMotion { kind: 8 })
         v.key(.Char { ch: keys.new_line_below }, none, Msg.EnterInsert { after_new_line: true })
         v.key(.Char { ch: 'O' }, shift, Msg.InsertLineAbove)
-        v.key(.Char { ch: keys.delete_line }, none, Msg.DeleteChar)
-        v.key(.Char { ch: 'h' }, none, Msg.VimMotion { kind: 3 })
-        v.key(.Char { ch: 'l' }, none, Msg.VimMotion { kind: 4 })
         v.key(.Char { ch: 'H' }, shift, Msg.CycleTab { delta: -1 })
         v.key(.Char { ch: 'L' }, shift, Msg.CycleTab { delta: 1 })
-        v.key(.Char { ch: keys.toggle_zoom }, none, Msg.ToggleZoom)
+        if !editing || keys.toggle_zoom != 'z' { v.key(.Char { ch: keys.toggle_zoom }, none, Msg.ToggleZoom) }
         v.key(.Char { ch: keys.cycle_view }, none, Msg.CycleViewMode)
         v.key(.Char { ch: 'm' }, none, Msg.CycleViewMode)
         v.key(.Char { ch: keys.toggle_theme }, none, Msg.ToggleTheme)
@@ -173,6 +205,7 @@ priv fn draw_menu(mut v: ui.View<Msg>, s: App, p: Palette) {
                     menu_row(mut v, p, "Colours: ${theme_display_name(s.theme)}", "⇧⌘D", false, Msg.ToggleTheme)
                     menu_row(mut v, p, "Vim keys", "⇧⌘V", s.vim_mode, Msg.ToggleVim)
                     menu_row(mut v, p, "Keyboard shortcuts", "?", false, Msg.ToggleHelp)
+                    menu_row(mut v, p, "Settings", "⌘,", false, Msg.OpenKeyConfig)
                 }
                 v.spacer("edge", .Fixed { pt: 10.0 }, .Fixed { pt: 1.0 })
             }
@@ -212,7 +245,7 @@ test "folder numbers are hidden, other names are not" {
 
 priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
     let editing = s.focus == .Editor && !s.show_help && !graph_shown(s)
-    bind_shortcuts(mut v, s.vim_mode, s.vim_insert, s.cmd_mode, s.keys, editing)
+    bind_shortcuts(mut v, s, editing)
     let p = palette(s.theme)
     let cur_ni = active_note_idx(s)
     let cur_vm = active_view_mode(s)
@@ -518,12 +551,15 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                         v.row("hk5u", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5uk", "-", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5uv", "Go up to this note's folder, then the one above it", st_hk_v) }
                         v.row("hk5b", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5bk", "i / a / Enter / ${s.keys.escape_seq} / Esc", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5bv", "Enter INSERT mode on cursor line / Exit to NORMAL", st_hk_v) }
                         v.row("hk5c", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5ck", "dd / yy / cc / p / u / Space", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5cv", "Delete / Yank / Change line · Paste · Undo · Toggle checkbox", st_hk_v) }
+                        v.row("hk5e", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5ek", "v / V / ciw / di( / ya\"", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5ev", "Select characters / lines · Act on a word, brackets or quotes", st_hk_v) }
+                        v.row("hk5f", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5fk", "Space w (  [  {  `  b  i  c", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5fv", "Wrap the selection: brackets, code, bold, italic, code block", st_hk_v) }
+                        v.row("hk5g", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5gk", "zz / zt / zb", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5gv", "Caret line to the middle / top / bottom", st_hk_v) }
                         v.row("hk5d", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5dk", ":w / :q / :wq / :<line>", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5dv", "Ex commands (:new, :sp, :vsp, :theme, :keys, :update, :12)", st_hk_v) }
                         v.row("hk6", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk6k", "e / m / ⌘S", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk6v", "Cycle Preview / Split / Edit  ·  Save to disk", st_hk_v) }
                         v.row("hk7r", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk7rk", "⇧⌘R / ⇧⌘M / ⇧⌘⌫", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk7rv", "Rename / Move / Delete this note (to the Trash)", st_hk_v) }
                         v.row("hk7a", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk7ak", "⌘O", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk7av", "Quick switcher: find or create a note  ·  ⇧⌘O open in default app", st_hk_v) }
                         v.row("hk7", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk7k", "/  or  ⇧⌘F", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk7v", "Search notes + yellow inline highlight", st_hk_v) }
-                        v.row("hk8", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk8k", "t / ⇧⌘V / ⌘Q", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk8v", "Dark/Light theme / Vim mode / Quit", st_hk_v) }
+                        v.row("hk8", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk8k", "t / ⇧⌘V / ⌘, / ⌘Q", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk8v", "Theme / Vim mode / Settings / Quit", st_hk_v) }
                         v.rect("hk_hr2", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st_hr })
                         v.row("hk_cfg", ui.Box { w: .Fill, justify: .SpaceBetween, align: .Center }) { mut v =>
                             v.text("hk_cfg_p", "Config: ~/.config/folio/keybindings.conf (r to reload)", st_meta)

@@ -112,7 +112,7 @@ pub fn relink(body: str, notes: [Note], idx: u64, new_rel: str) -> (str, u64, u6
     let out: Vec<str> = []
     for li in 0..lines.len() {
         let ln = lines[li]
-        if ctx[li].zone == .Code || !ln.contains("[[") { out.push(ln.clone()); continue }
+        if ctx[li].zone is .Code { .. } || !ln.contains("[[") { out.push(ln.clone()); continue }
         let made = ""
         let from: u64 = 0
         let i: u64 = 0

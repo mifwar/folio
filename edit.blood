@@ -104,13 +104,78 @@ pub fn enter_text(ln: str, col: u64) -> Option<str> {
     .Some("\n$ws$mark")
 }
 
+/// What closes `open`, or "" when it does not come in pairs. `'` is left out: it is mostly an apostrophe.
+priv fn pair_of(open: str) -> str {
+    if open == "(" { ")" } else if open == "[" { "]" } else if open == "{" { "}" } else if open == "\"" || open == "`" { open.clone() } else { "" }
+}
+
+priv fn in_empty_pair(ln: str, col: u64) -> bool {
+    if col == 0 || col >= ln.len() || !ln.is_char_boundary(col - 1) { return false }
+    let open: str = "${ln[col - 1..col]}"
+    let close = pair_of(open)
+    !close.is_empty() && ln[col..ln.len()].starts_with(close)
+}
+
+/// Types one character, closing what it opens and stepping over a closing one already there.
+priv fn type_char(mut s: App, ni: u64, ch: str) {
+    let body = s.vault.notes[ni].body.clone()
+    let at = byte_at(body, s.editor_line, s.editor_col)
+    let close = pair_of(ch)
+    if sel_range(s, body) is .Some(r) {
+        write_range(mut s, ni, r.0, r.1, if close.is_empty() { ch.clone() } else { "$ch${body[r.0..r.1]}$close" })
+        return
+    }
+    let next = if at < body.len() { body[at..utf8_next(body, at)] } else { "" }
+    if next == ch && (close == ch || ch == ")" || ch == "]" || ch == "}") {
+        s.editor_col += 1
+        return
+    }
+    // Not in front of a word, and a quote only where one can start.
+    let room = next.is_empty() || next == " " || next == "\t" || next == "\n" || next == "\r" || next == ")" || next == "]" || next == "}" || next == "," || next == "." || next == ";" || next == ":"
+    let prev = if at > 0 { body.byte(at - 1) } else { ' ' }
+    let starts = close != ch || !(is_word_byte(prev) || prev >= 0x80u8 || prev == ch.byte(0) || prev == '\\')
+    if close.is_empty() || !room || !starts {
+        write_range(mut s, ni, at, at, ch)
+        return
+    }
+    write_range(mut s, ni, at, at, "$ch$close")
+    s.editor_col -= 1
+}
+
+/// Whether line `at` opens a code block that nothing closes yet.
+priv fn opens_block(ctx: Vec<LineCtx>, at: u64) -> bool {
+    if ctx[at].zone != .Fence { return false }
+    let before: u64 = 0
+    let all: u64 = 0
+    for i in 0..ctx.len() {
+        if ctx[i].zone != .Fence { continue }
+        if i < at { before += 1 }
+        all += 1
+    }
+    before % 2 == 0 && all % 2 == 1
+}
+
 /// Selection as ordered byte offsets, `.None` when nothing is selected.
 priv fn sel_range(s: App, body: str) -> Option<(u64, u64)> {
     let .Some(an) = s.sel else { return .None }
-    let a = byte_at(body, an.0, an.1)
-    let b = byte_at(body, s.editor_line, s.editor_col)
-    if a == b { return .None }
-    if a < b { .Some((a, b)) } else { .Some((b, a)) }
+    let z = sel_ends(split_lines_exact(body), s.visual, an, (s.editor_line, s.editor_col))
+    let a = byte_at(body, z.0, z.1)
+    let b = byte_at(body, z.2, z.3)
+    if a == b { .None } else { .Some((a, b)) }
+}
+
+/// First line and column of a selection, then its end, whichever way it was made.
+pub fn sel_ends(lines: Vec<str>, visual: Visual, a: (u64, u64), b: (u64, u64)) -> (u64, u64, u64, u64) {
+    let back = b.0 < a.0 || (b.0 == a.0 && b.1 < a.1)
+    let lo = if back { b } else { a }
+    let hi = if back { a } else { b }
+    let ln = if hi.0 < lines.len() { lines[hi.0] } else { "" }
+    match visual {
+        .Off => (lo.0, lo.1, hi.0, hi.1)
+        .Line => (lo.0, 0u64, hi.0, ln.len())
+        // On an empty line that character is its end.
+        .Char => if hi.1 >= ln.len() && hi.0 + 1 < lines.len() { (lo.0, lo.1, hi.0 + 1, 0u64) } else { (lo.0, lo.1, hi.0, utf8_next(ln, hi.1)) }
+    }
 }
 
 /// Single write path for typed edits: one undo step per run of typing.
@@ -178,6 +243,10 @@ pub fn run_op(mut s: App, op: EdOp, ext: bool) needs { std.sys.Process, Pictures
                 write_range(mut s, ni, r.0, r.1, "")
                 return
             }
+            if op == .Back && s.keys.auto_pairs && in_empty_pair(ln, col) {
+                write_range(mut s, ni, at - 1, at + 1, "")
+                return
+            }
             let to = op_target(body, ln, line, col, op)
             let b = byte_at(body, to.0, to.1)
             if b < at { write_range(mut s, ni, b, at, "") }
@@ -188,9 +257,15 @@ pub fn run_op(mut s: App, op: EdOp, ext: bool) needs { std.sys.Process, Pictures
                 write_range(mut s, ni, r.0, r.1, "\n")
                 return
             }
-            let zone = line_contexts(split_lines_exact(body))[line].zone
+            let ctx = line_contexts(split_lines_exact(body))
+            let zone = ctx[line].zone
             s.undo_open = false
-            if zone != .Text {
+            if s.keys.auto_pairs && col == ln.len() && opens_block(ctx, line) {
+                let ws = ln[0..line_prefix(ln).ws]
+                write_range(mut s, ni, at, at, "\n$ws\n$ws```")
+                s.editor_line = line + 1
+                s.editor_col = ws.len()
+            } else if zone != .Text {
                 write_range(mut s, ni, at, at, "\n")
             } else if enter_text(ln, col) is .Some(t) {
                 write_range(mut s, ni, at, at, t)
@@ -230,6 +305,8 @@ pub fn run_op(mut s: App, op: EdOp, ext: bool) needs { std.sys.Process, Pictures
         .Paste => {
             if paste_picture(mut s, false) { return }
             if clipboard_paste() is .Some(t) {
+                // Selected lines are replaced without their last line end.
+                if in_visual(s) && s.visual == .Line && t.ends_with("\n") { t = "${t[0..t.len() - 1]}" }
                 s.undo_open = false
                 let r = picked ?? (at, at)
                 write_range(mut s, ni, r.0, r.1, t)
@@ -320,6 +397,14 @@ pub fn act_on_selection(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
     if op == 'g' { return false }
     s.vim_count = 0
     s.vim_pending = ""
+    s.undo_open = false
+    if s.visual == .Line && (op == 'd' || op == 'c' || op == 'y') {
+        let an = s.sel ?? (s.editor_line, 0)
+        s.sel = .None
+        s.visual = .Off
+        apply_line_range_op(mut s, if op == 'd' { "d" } else if op == 'c' { "c" } else { "y" }, an.0, s.editor_line, mut cmds)
+        return true
+    }
     if op == 'd' || op == 'c' { run_op(mut s, .Cut, false) }
     if op == 'p' { run_op(mut s, .Paste, false) }
     if op == 'y' {
@@ -329,6 +414,8 @@ pub fn act_on_selection(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool ne
     // A partial-line yank: `p` must not treat it as whole lines.
     if op == 'd' || op == 'c' || op == 'y' { s.vim_yank = "" }
     s.sel = .None
+    s.visual = .Off
+    s.undo_open = false
     if op == 'c' { enter_insert(mut s, mut cmds) } else { clamp_caret(mut s) }
     true
 }
@@ -338,6 +425,7 @@ pub fn apply_ed(mut s: App, pane: u64, right: bool, top: f32, move act: EdAct, m
     s.panes[pane].top = top
     if act is .Scroll {
         s.panes[pane].follow = false
+        if s.vim_pending == "z" { s.vim_pending = "" }
         return
     }
     s.panes[pane].right = right
@@ -357,6 +445,7 @@ pub fn apply_ed(mut s: App, pane: u64, right: bool, top: f32, move act: EdAct, m
                 s.grab_link = ""
             }
             caret_to(mut s, line, col, ext)
+            if in_visual(s) { clamp_caret(mut s) }
             s.goal_x = goal
             return
         }
@@ -381,6 +470,7 @@ pub fn apply_ed(mut s: App, pane: u64, right: bool, top: f32, move act: EdAct, m
             while a > 0 && (ln.byte(a - 1) >= 0x80u8 || is_word_byte(ln.byte(a - 1))) { a -= 1 }
             let b = word_right(ln, a)
             s.sel = .Some((line, a))
+            s.visual = .Off
             s.editor_col = if b > col { b } else { col }
             if s.press_normal { s.vim_insert = false; cmds.focus(ui.Id.none()) } else { type_here(mut s, mut cmds) }
         }
@@ -404,8 +494,18 @@ pub fn apply_ed(mut s: App, pane: u64, right: bool, top: f32, move act: EdAct, m
             let body = s.vault.notes[ni].body.clone()
             let at = byte_at(body, s.editor_line, s.editor_col)
             let fresh = !s.undo_open
-            let r = sel_range(s, body) ?? (at, at)
-            write_range(mut s, ni, r.0, r.1, text)
+            if s.keys.auto_pairs && text.len() <= 32 {
+                // A fast burst of typing arrives as one text.
+                let i: u64 = 0
+                while i < text.len() {
+                    let e = utf8_next(text, i)
+                    type_char(mut s, ni, text[i..e])
+                    i = e
+                }
+            } else {
+                let r = sel_range(s, body) ?? (at, at)
+                write_range(mut s, ni, r.0, r.1, text)
+            }
             s.link_on = linking || text.contains("[")
             s.link_sel = 0
             // `jk` typed in one run leaves INSERT, as in the user's vimrc.
@@ -474,4 +574,37 @@ test "Enter continues lists and ends an empty item" {
     assert(enter_text("- ", 2) == .None)
     assert(enter_text("# title", 7) == .Some("\n"))
     assert(enter_text("plain", 2) == .Some("\n"))
+}
+
+priv fn typed(mut s: App, text: str) -> str {
+    s.vault.notes[0].body = ""
+    s.editor_line = 0
+    s.editor_col = 0
+    for i in 0..text.len() { type_char(mut s, 0, text[i..i + 1]) }
+    let at = byte_at(s.vault.notes[0].body, s.editor_line, s.editor_col)
+    splice(s.vault.notes[0].body, at, at, "^")
+}
+
+test "brackets and quotes close themselves, and typing the closing one steps over it" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.write_text("/v/Home.md", "x")?
+        let s = new_app(load_vault("/v"), "/h", load_key_config("/h"), [], "")
+        assert typed(mut s, "f(") == "f(^)"
+        assert typed(mut s, "f(a)b") == "f(a)b^"
+        assert typed(mut s, "[[No") == "[[No^]]"
+        assert typed(mut s, "- [ ] a") == "- [ ] a^"
+        assert typed(mut s, "it's 5\" (`a`") == "it's 5\" (`a`^)"
+        assert typed(mut s, "```js") == "```js^"
+        s.vault.notes[0].body = "word"
+        s.editor_col = 0
+        type_char(mut s, 0, "(")
+        assert s.vault.notes[0].body == "(word"
+        s.sel = .Some((0, 5))
+        type_char(mut s, 0, "`")
+        assert s.vault.notes[0].body == "(`word`"
+        assert opens_block(line_contexts(split_lines_exact("```js\na\n```\n```")), 3)
+        assert !opens_block(line_contexts(split_lines_exact("```js\na\n```")), 0)
+        assert !opens_block(line_contexts(split_lines_exact("```js\na\n```")), 2)
+    }
 }

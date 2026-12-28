@@ -14,6 +14,15 @@ pub enum FocusPane {
     Inspector
 }
 
+/// Vim's VISUAL mode. The selection includes the character under the caret, or whole lines.
+/// Text selected with the mouse or Shift is `Off`: it ends before the caret.
+@derive(Copy, std.Eq)
+pub enum Visual {
+    Off
+    Char
+    Line
+}
+
 pub struct EditorPane {
     pub tabs: Vec<u64>
     pub active_tab: u64
@@ -70,6 +79,10 @@ pub enum Msg {
     VimDigit { d: u64 }
     VimMotion { kind: u8 }
     VimOp { op: u32 }
+    /// A key of a longer command; see `vim_key`.
+    VimKey { ch: u32 }
+    /// `z` with nothing after it.
+    ZoomIfAlone
     PasteLine { above: bool }
     UndoNote
     EnterCmdMode
@@ -148,6 +161,8 @@ pub struct App {
     pub editor_col: u64
     /// Selection anchor (line, col); the caret is the other end.
     pub sel: Option<(u64, u64)>
+    /// Only means something while there is a selection.
+    pub visual: Visual
     /// Where a mouse drag started, while the button is down.
     pub drag: Option<(f32, f32)>
     /// Link under a press: opened on release, unless a drag from `grab` selected text instead.
@@ -170,6 +185,8 @@ pub struct App {
     pub vim_insert: bool
     pub vim_count: u64
     pub vim_pending: str
+    /// When `z` was pressed, in nanoseconds.
+    pub z_at: u64
     pub vim_yank: str
     pub undo_note: u64
     pub undo_stack: Vec<str>
@@ -421,7 +438,7 @@ pub fn hits_hidden_note(s: App, msg: Msg) -> bool {
     if !graph_shown(s) || s.focus != .Editor || s.cmd_mode || s.pick_open { return false }
     match msg {
         .VimOp { .. } | .VimMotion { .. } | .VimDigit { .. } | .DeleteChar | .PasteLine { .. } | .UndoNote
-        | .EnterInsert { .. } | .InsertLineAbove | .StepCurrentPane { .. } | .JumpEdge { .. } | .ActivateCurrent => true
+        | .VimKey { .. } | .EnterInsert { .. } | .InsertLineAbove | .StepCurrentPane { .. } | .JumpEdge { .. } | .ActivateCurrent => true
         _ => false
     }
 }
