@@ -443,6 +443,36 @@ pub fn hits_hidden_note(s: App, msg: Msg) -> bool {
     }
 }
 
+priv fn record_history(mut s: App, idx: u64) {
+    if s.history.len() > 0 && s.hist_pos < s.history.len() && s.history[s.hist_pos] == idx { return }
+    while s.history.len() > s.hist_pos + 1 {
+        let _ = try s.history.pop()
+    }
+    s.history.push(idx)
+    s.hist_pos = s.history.len() - 1
+}
+
+pub fn nav_history(mut s: App, back: bool) -> bool {
+    if s.history.len() == 0 { return false }
+    let cur = active_note_idx(s)
+    let pos = if s.hist_pos < s.history.len() { s.hist_pos } else { s.history.len() - 1 }
+    while (back && pos > 0) || (!back && pos + 1 < s.history.len()) {
+        pos = if back { pos - 1 } else { pos + 1 }
+        let idx = s.history[pos]
+        if idx < s.vault.notes.len() && idx != cur {
+            s.hist_pos = pos
+            let pid = active_pane_id(s)
+            if pid < s.panes.len() { open_note_in_pane(mut s.panes[pid], idx, false) }
+            hide_graph(mut s)
+            s.insp_sel = 0
+            s.show_help = false
+            clamp_caret(mut s)
+            return true
+        }
+    }
+    false
+}
+
 priv fn push_history(mut s: App, idx: u64) {
     let cur = active_note_idx(s)
     let pid = active_pane_id(s)
@@ -452,11 +482,7 @@ priv fn push_history(mut s: App, idx: u64) {
     hide_graph(mut s)
     s.insp_sel = 0
     if cur == idx && s.history.len() > 0 { return }
-    while s.history.len() > s.hist_pos + 1 {
-        let _ = try s.history.pop()
-    }
-    s.history.push(idx)
-    s.hist_pos = s.history.len() - 1
+    record_history(mut s, idx)
 }
 
 priv fn sync_tree_scroll(mut s: App, total_rows: u64) {
@@ -563,5 +589,38 @@ test "a folder in the path opens in the file list, past any filter" {
             let now = build_tree_rows(s.vault.notes.view_of(), "", "", s.expanded)
             assert(s.focus == .Sidebar && now[s.sidebar_row].folder == want)
         }
+    }
+}
+
+test "note history jumps back and forward, and branches on a new visit" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/v")?
+        for n in ["A", "B", "C", "D"] { std.sys.write_text("/v/$n.md", n)? }
+        let s = fresh_app()
+        let a = active_note_idx(s)
+        let b = (a + 1) % 4
+        let c = (a + 2) % 4
+        let d = (a + 3) % 4
+
+        push_history(mut s, b)
+        push_history(mut s, c)
+        assert(active_note_idx(s) == c && s.history == [a, b, c] && s.hist_pos == 2)
+
+        assert(nav_history(mut s, true) && active_note_idx(s) == b && s.hist_pos == 1)
+        assert(nav_history(mut s, true) && active_note_idx(s) == a && s.hist_pos == 0)
+        assert(!nav_history(mut s, true) && active_note_idx(s) == a && s.hist_pos == 0)
+
+        assert(nav_history(mut s, false) && active_note_idx(s) == b && s.hist_pos == 1)
+        // Visiting a new note from the middle drops the old forward trail.
+        open_note_in_pane(mut s.panes[0], d, true)
+        record_history(mut s, d)
+        assert(s.history == [a, b, d] && s.hist_pos == 2)
+        assert(!nav_history(mut s, false))
+        assert(nav_history(mut s, true) && active_note_idx(s) == b)
+
+        // Consecutive duplicates (e.g. after deleting a note) are skipped.
+        s.history = [a, b, b]
+        s.hist_pos = 2
+        assert(nav_history(mut s, true) && active_note_idx(s) == a && s.hist_pos == 0)
     }
 }
