@@ -54,6 +54,8 @@ priv fn bind_shortcuts(mut v: ui.View<Msg>, s: App, editing: bool) {
     v.key(.Char { ch: 'f' }, cmd_shift, Msg.FocusSearch)
     v.key(.Char { ch: '[' }, cmd, Msg.NavBack)
     v.key(.Char { ch: ']' }, cmd, Msg.NavForward)
+    v.key(.Char { ch: 'o' }, ctrl, Msg.NavBack)
+    v.key(.Char { ch: 'i' }, ctrl, Msg.NavForward)
     v.key(.Char { ch: '\\' }, cmd, Msg.ToggleSidebar)
     v.key(.Char { ch: 'i' }, cmd, Msg.ToggleInspector)
     v.key(.Char { ch: 'e' }, cmd, Msg.CycleViewMode)
@@ -545,6 +547,7 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                         v.row("hk1", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk1k", "Ctrl+h / Ctrl+l / Tab", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk1v", "Switch pane (Sidebar ↔ Panes, both halves of Split ↔ Inspector)", st_hk_v) }
                         v.row("hk2", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk2k", "⌘D / ⌘-click a link", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk2v", "Split the pane / Open the link at the right", st_hk_v) }
                         v.row("hk3", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk3k", "⌘T / ⌘W / H / L", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk3v", "New tab / Close tab or pane / Prev & Next tab", st_hk_v) }
+                        v.row("hk3b", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk3bk", "Ctrl+o / Ctrl+i", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk3bv", "Jump back / forward in note history (also ⌘[ / ⌘])", st_hk_v) }
                         v.row("hk4", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk4k", "z / [ / ]", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk4v", "Zen zoom / Toggle Sidebar & Inspector", st_hk_v) }
                         v.text("hk_s2", "VIM EDITING & VIEW", st_section)
                         v.row("hk5", ui.Box { w: .Fill, gap: 14.0 }) { mut v => v.text_box("hk5k", "j / k / g / G", .Fixed { pt: 165.0 }, .Hug, st_hk_k); v.text("hk5v", "Move line cursor in Editor (or tree in Sidebar)", st_hk_v) }

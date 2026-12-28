@@ -43,6 +43,7 @@ Click anywhere in a note and type. Only the line you are on shows its Markdown; 
 | Rename / move / delete the note | `F2` / `⇧⌘M` / `⇧⌘⌫` twice |
 | Preview, Split or Edit view | `⌘E` |
 | Move between panes, and between the halves of Split | `⌃H` / `⌃L` |
+| Jump back / forward in note history | `⌃O` / `⌃I` or `⌘[` / `⌘]` |
 | Split the pane / close it | `⌘D` / `⇧⌘W` |
 | New tab / close tab, then the pane, then Folio | `⌘T` / `⌘W` |
 | Add a picture | drop it on a line of the note, or copy it and press `⌘V` |

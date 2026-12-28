@@ -207,7 +207,8 @@ pub fn new_app(move vault: Vault, move home: str, move keys: KeyConfig, move boo
 priv fn settle(mut s: App, was: (u64, u64, u64, u64), was_path: str, is_ed: bool, keep_sel: bool, mut cmds: ui.Cmds<Msg>) {
     let pid = active_pane_id(s)
     let ni = active_note_idx(s)
-    if pid == was.0 && ni != was.1 && ni < s.vault.notes.len() && s.vault.notes[ni].rel_path != was_path {
+    let switched = ni != was.1 && ni < s.vault.notes.len() && s.vault.notes[ni].rel_path != was_path
+    if pid == was.0 && switched {
         // Another note opened in this pane (a reload only renumbers the same one): start at its first real line, scrolled to the top.
         s.editor_line = body_start(s.vault.notes[ni].body)
         s.editor_col = 0
@@ -218,6 +219,7 @@ priv fn settle(mut s: App, was: (u64, u64, u64, u64), was_path: str, is_ed: bool
     } else if (pid, ni, s.editor_line, s.editor_col) != was {
         s.panes[pid].follow = true
     }
+    if switched { record_history(mut s, ni) }
     if s.recent.len() == 0 || s.recent[s.recent.len() - 1] != ni {
         let keep: Vec<u64> = []
         for r in s.recent { if r != ni { keep.push(r) } }
@@ -580,20 +582,10 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             s.show_help = !s.show_help
         }
         Msg.NavBack => {
-            if s.hist_pos > 0 {
-                s.hist_pos -= 1
-                let idx = s.history[s.hist_pos]
-                let pid = active_pane_id(s)
-                if pid < s.panes.len() { open_note_in_pane(mut s.panes[pid], idx, false) }
-            }
+            if nav_history(mut s, true) { leave_insert(mut s, mut cmds) }
         }
         Msg.NavForward => {
-            if s.hist_pos + 1 < s.history.len() {
-                s.hist_pos += 1
-                let idx = s.history[s.hist_pos]
-                let pid = active_pane_id(s)
-                if pid < s.panes.len() { open_note_in_pane(mut s.panes[pid], idx, false) }
-            }
+            if nav_history(mut s, false) { leave_insert(mut s, mut cmds) }
         }
         Msg.StepCurrentPane { delta } => {
             let cnt = if s.vim_count == 0 { 1u64 } else { s.vim_count }
