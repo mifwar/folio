@@ -33,6 +33,14 @@ pub enum SpanKind {
     Space
     /// A picture; drawn as one once it is loaded.
     Pic
+    // In code blocks; see syntax.blood.
+    Key
+    Str
+    Num
+    Com
+    Fn
+    Type
+    Prop
 }
 
 /// Source range `[a, b)`. `Mark` spans are syntax: hidden unless the caret is on the line.
@@ -421,7 +429,7 @@ pub fn row_at(lay: LineLay, y: f32) -> u64 {
 pub enum Zone {
     Text
     Fence
-    Code
+    Code { at: LexAt }
     Front
 }
 
@@ -432,7 +440,7 @@ pub fn layout_line(s: str, zone: Zone, head: bool, in_comment0: bool, active: bo
         kind: .Body, y: 0.0, h: 0.0, pad: 0.0, row_h: 23.0, indent: 0.0, hang: 0.0,
         cells: 1, cell_w: width, starts: [0], frags: [], tops: [0.0], under: [],
     }
-    if raw || zone == .Front || zone == .Fence || zone == .Code {
+    if raw || zone == .Front || zone == .Fence || zone is .Code { .. } {
         lay.kind = if raw || zone == .Front { LineKind.Raw } else { LineKind.Code }
         lay.row_h = 20.0
         lay.hang = if lay.kind == .Code { 12.0 } else { 0.0 }
@@ -440,7 +448,12 @@ pub fn layout_line(s: str, zone: Zone, head: bool, in_comment0: bool, active: bo
             lay.kind = .Hidden
             return lay
         }
-        let whole: Vec<Span> = [span(0, n, if zone == .Fence || zone == .Front { .Mark } else { .Plain })]
+        let whole: Vec<Span> = if zone is .Code { at } {
+            let open = at.open
+            code_spans(s, at.lang, mut open)
+        } else {
+            [span(0, n, if zone == .Fence || zone == .Front { .Mark } else { .Plain })]
+        }
         lay.starts = wrap_spans(s, whole, lay.kind, m, lay.hang, lay.hang, 0, width, 0, 0, mut lay.frags)
         stack_rows(mut lay, lay.starts.len())
         return lay
@@ -544,7 +557,7 @@ pub struct LineCtx {
 pub fn line_contexts(lines: Vec<str>) -> Vec<LineCtx> {
     let out: Vec<LineCtx> = []
     let front_end = front_lines(lines)
-    let code = false
+    let code: Option<LexAt> = .None
     let comment = false
     for i in 0..lines.len() {
         let s = lines[i]
@@ -553,12 +566,15 @@ pub fn line_contexts(lines: Vec<str>) -> Vec<LineCtx> {
             continue
         }
         if !comment && s.trim().starts_with("```") {
-            code = !code
+            code = if code is .None { .Some(LexAt { lang: fence_lang(s), open: .Nothing }) } else { .None }
             out.push(LineCtx { zone: .Fence, head: false, comment: false })
             continue
         }
-        if code {
-            out.push(LineCtx { zone: .Code, head: false, comment: false })
+        if code is .Some(at) {
+            out.push(LineCtx { zone: .Code { at: at }, head: false, comment: false })
+            let open = at.open
+            let _ = code_spans(s, at.lang, mut open)
+            code = .Some(LexAt { lang: at.lang, open: open })
             continue
         }
         let head = s.trim().starts_with("|") && i + 1 < lines.len() && is_table_sep(lines[i + 1].trim())

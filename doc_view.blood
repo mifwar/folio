@@ -96,14 +96,17 @@ pub fn draw_doc(
     let total = lays[lays.len() - 1].y + lays[lays.len() - 1].h
 
     // Scroll position: the stored one, nudged so a moving caret stays visible.
-    let most = if total + 60.0 > vh { total + 60.0 - vh } else { 0.0 }
+    // The last line can go up to the middle, as in Vim.
+    let most = scroll_limit(total, vh)
     let top = pane.top
     let e_lays: Vec<LineLay> = []
+    let wheel_most = most
     if !has_caret {
         // Start at the same source line as the half that has the caret.
         let e_room = w - (if raw { 16.0 } else { 60.0 })
         let e_w = if raw && e_room > 740.0 { 740.0 } else if e_room < 80.0 { 80.0 } else { e_room }
         e_lays = layout_doc(lines, ctx, .None, !raw, m, e_w)
+        wheel_most = scroll_limit(e_lays[e_lays.len() - 1].y + e_lays[e_lays.len() - 1].h, vh)
         let k: u64 = 0
         while k + 1 < e_lays.len() && e_lays[k + 1].y <= pane.top { k += 1 }
         top = lays[k].y
@@ -124,7 +127,6 @@ pub fn draw_doc(
     let st_bold = v.style(ui.Style { color: .Some(p.text), font: slot_font(SLOT_BOLD) })
     let st_mono = v.style(ui.Style { color: .Some(p.text), font: slot_font(SLOT_MONO) })
     let st_mono_dim = v.style(ui.Style { color: .Some(p.overlay), font: slot_font(SLOT_MONO) })
-    let st_code_ln = v.style(ui.Style { color: .Some(p.green), font: slot_font(SLOT_MONO) })
     let st_code = v.style(ui.Style { bg: .Some(p.crust), radius: 3.0, color: .Some(p.green), font: slot_font(SLOT_MONO) })
     let st_bullet = v.style(ui.Style { color: .Some(p.overlay), font: slot_font(SLOT_BOLD) })
     let st_code_bg = v.style(ui.Style { bg: .Some(p.crust) })
@@ -153,10 +155,7 @@ pub fn draw_doc(
     while end < lays.len() && lays[end].y < top + vh { end += 1 }
     let q = s.query.trim()
 
-    let sel: Option<(u64, u64, u64, u64)> = if focused && s.sel is .Some(an) {
-        if an.0 < cur_line || (an.0 == cur_line && an.1 < cur_col) { .Some((an.0, an.1, cur_line, cur_col)) }
-        else { .Some((cur_line, cur_col, an.0, an.1)) }
-    } else { .None }
+    let sel: Option<(u64, u64, u64, u64)> = if focused && s.sel is .Some(an) { .Some(sel_ends(lines, s.visual, an, (cur_line, cur_col))) } else { .None }
 
     let key = if right { "docr_$pid" } else { "doc_$pid" }
     let typing = focused && s.vim_insert
@@ -235,8 +234,8 @@ pub fn draw_doc(
                                                     let hc = if f.span.kind == .Mark { p.overlay } else if f.span.kind == .Wiki || f.span.kind == .Url { p.sapphire } else if lay.kind == .H1 { p.lavender } else if lay.kind == .H2 { p.peach } else { p.sapphire }
                                                     v.style(ui.Style { color: .Some(hc), font: slot_font(slot_for(lay.kind, .Plain)) })
                                                 }
-                                                .Raw => if f.span.kind == .Mark { st_mono_dim } else { raw_style(mut v, ln, ctx[i].zone, p, st_mono) }
-                                                .Code => if f.span.kind == .Mark { st_mono_dim } else { st_code_ln }
+                                                .Raw => if ctx[i].zone is .Code { .. } { code_style(mut v, f.span.kind, p, st_mono, st_mono_dim) } else if f.span.kind == .Mark { st_mono_dim } else { raw_style(mut v, ln, ctx[i].zone, p, st_mono) }
+                                                .Code => code_style(mut v, f.span.kind, p, st_mono, st_mono_dim)
                                                 _ => match f.span.kind {
                                                     .Bold => st_bold
                                                     .Code => st_code
@@ -291,7 +290,7 @@ pub fn draw_doc(
         }
         // Scroll position indicator.
         v.col("sbar", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: vh }, gap: 0.0 }) { mut v =>
-            if most > 0.0 {
+            if total + 60.0 > vh || top > 0.0 {
                 let share = vh * vh / (vh + most)
                 let th = if share < 28.0 { 28.0 } else { share }
                 let ty = (vh - th) * (top / most)
@@ -308,7 +307,7 @@ pub fn draw_doc(
         let cy = c_lay.y + c_lay.tops[c_row] - top
         let cx = if typing { left + exact_x(mut v, lines[cur_line], c_lay, c_row, cur_col) } else { 0.0 }
         // No list inside code, where `[[` is not a link.
-        let found: Vec<u64> = if typing && ctx[cur_line].zone != .Code { link_matches(s) } else { [] }
+        let found: Vec<u64> = if typing && !(ctx[cur_line].zone is .Code { .. }) { link_matches(s) } else { [] }
         let picking = found.len() > 0
         if picking {
             let q_at = link_start(lines[cur_line], cur_col) ?? cur_col
@@ -360,7 +359,7 @@ pub fn draw_doc(
 
     v.on_input { move e =>
         match e.kind {
-            .Wheel { dx: _, dy, precise: _ } => .Send(Msg.Ed { pane: pid, right: right, top: clamp_top(wheel_top + dy, most), act: .Scroll })
+            .Wheel { dx: _, dy, precise: _ } => .Send(Msg.Ed { pane: pid, right: right, top: clamp_top(wheel_top + dy, wheel_most), act: .Scroll })
             .Down { button, clicks } => {
                 if button != .Left { return .Pass }
                 let y = e.y + top
@@ -423,18 +422,28 @@ pub fn draw_doc(
             if key_op(k, cmd) is .Some(op) { v.key(k, cmd, Msg.Ed { pane: pid, right: right, top: top, act: .Op { op: op, ext: false } }) }
         }
         let k = line_prefix(lines[cur_line]).kind
-        if (k == .TaskOpen || k == .TaskDone) && ctx[cur_line].zone == .Text {
+        if s.sel is .None && (k == .TaskOpen || k == .TaskDone) && ctx[cur_line].zone == .Text {
             v.key(.Space, none, Msg.Ed { pane: pid, right: right, top: top, act: .Toggle { line: cur_line } })
         }
         if s.sel is .Some(_) { v.key(.Backspace, none, Msg.Ed { pane: pid, right: right, top: top, act: .Op { op: .Back, ext: false } }) }
+        if s.vim_pending == "z" {
+            // `zz`, `zt`, `zb`: the caret's row to the middle, top or bottom.
+            let lay = lays[cur_line]
+            let y = lay.y + lay.tops[row_of(lay, cur_col)]
+            v.key(.Char { ch: 'z' }, none, Msg.Ed { pane: pid, right: right, top: clamp_top(y + lay.row_h * 0.5 - vh * 0.5, most), act: .Scroll })
+            v.key(.Char { ch: 't' }, none, Msg.Ed { pane: pid, right: right, top: clamp_top(y - 24.0, most), act: .Scroll })
+            v.key(.Char { ch: 'b' }, none, Msg.Ed { pane: pid, right: right, top: clamp_top(y + lay.row_h + 24.0 - vh, most), act: .Scroll })
+            return
+        }
+        let visual = in_visual(s)
         for down in [true, false] {
             let key = ui.KeyIn.Char { ch: if down { s.keys.move_down } else { s.keys.move_up } }
             let arrow = if down { ui.KeyIn.Down } else { ui.KeyIn.Up }
             if s.vim_count == 0 && s.vim_pending.is_empty() {
                 let goal = if s.goal_x >= 0.0 { s.goal_x } else { est_x(lines[cur_line], lays[cur_line], cur_col, m) }
                 let to = step_row(lines, ctx, lays, cur_line, cur_col, goal, down, raw, m, col_w)
-                if s.vim_mode { v.key(key, none, Msg.Ed { pane: pid, right: right, top: top, act: .Place { line: to.0, col: to.1, ext: false, goal: goal } }) }
-                v.key(arrow, none, Msg.Ed { pane: pid, right: right, top: top, act: .Place { line: to.0, col: to.1, ext: false, goal: goal } })
+                if s.vim_mode { v.key(key, none, Msg.Ed { pane: pid, right: right, top: top, act: .Place { line: to.0, col: to.1, ext: visual, goal: goal } }) }
+                v.key(arrow, none, Msg.Ed { pane: pid, right: right, top: top, act: .Place { line: to.0, col: to.1, ext: visual, goal: goal } })
             } else {
                 let delta: i64 = if down { 1 } else { -1 }
                 v.key(key, none, Msg.StepCurrentPane { delta: delta })
@@ -449,10 +458,20 @@ priv fn keep_in_view(top: f32, y: f32, row_h: f32, vh: f32) -> f32 {
     if y - 24.0 < top { y - 24.0 } else if y + row_h + 24.0 > top + vh { y + row_h + 24.0 - vh } else { top }
 }
 
+test "a note scrolls until its last line is in the middle" {
+    assert scroll_limit(1000.0, 600.0) == 700.0
+    assert scroll_limit(200.0, 600.0) == 0.0
+}
+
 test "the view moves only as far as needed to show the caret's row" {
     assert keep_in_view(100.0, 300.0, 20.0, 600.0) == 100.0
     assert keep_in_view(100.0, 1000.0, 20.0, 600.0) == 444.0
     assert keep_in_view(900.0, 200.0, 20.0, 600.0) == 176.0
+}
+
+/// How far a note `total` points tall scrolls: until its end is in the middle of the view.
+priv fn scroll_limit(total: f32, vh: f32) -> f32 {
+    if total > vh * 0.5 { total - vh * 0.5 } else { 0.0 }
 }
 
 priv fn clamp_top(t: f32, most: f32) -> f32 {
@@ -479,11 +498,25 @@ priv fn draw_marker(mut v: ui.View<Msg>, lay: LineLay, glyph: str, st: ui.StyleI
     }
 }
 
+/// Colour of one piece of a code block.
+priv fn code_style(mut v: ui.View<Msg>, kind: SpanKind, p: Palette, plain: ui.StyleId, dim: ui.StyleId) -> ui.StyleId {
+    let color = match kind {
+        .Mark | .Com => return dim
+        .Key => p.mauve
+        .Str => p.green
+        .Num => p.peach
+        .Fn => p.lavender
+        .Type => p.yellow
+        .Prop => p.sapphire
+        _ => return plain
+    }
+    v.style(ui.Style { color: .Some(color), font: slot_font(SLOT_MONO) })
+}
+
 priv fn raw_style(mut v: ui.View<Msg>, ln: str, zone: Zone, p: Palette, plain: ui.StyleId) -> ui.StyleId {
     let k = line_prefix(ln).kind
     let t = ln.trim()
-    let color = if zone == .Code { p.green }
-        else if zone == .Front { p.peach }
+    let color = if zone == .Front { p.peach }
         else if k == .H1 || k == .H2 || k == .H3 { p.sapphire }
         else if t.contains("%%") { p.overlay }
         else if k == .Bullet || k == .TaskOpen || k == .TaskDone || k == .Num { p.lavender }

@@ -49,6 +49,7 @@ Click anywhere in a note and type. Only the line you are on shows its Markdown; 
 | Tick a task | click it, or `Space` in NORMAL mode |
 | Graph of links (point at a dot to see its links, click to open it, drag it to pull its neighbours along, drag elsewhere to move the view, scroll to zoom) | `⇧⌘G` |
 | Change the colours | `⇧⌘D` |
+| Settings (a text file; `⌘R` applies it) | `⌘,` |
 | All shortcuts | `?` |
 
 **Vim keys are on by default.** Press `i` to type and `Esc` (or `jk`) to go back to NORMAL mode. `⇧⌘V` turns them off.
@@ -63,7 +64,10 @@ Click anywhere in a note and type. Only the line you are on shows its Markdown; 
 - **Safe with sync.** Edits made in Obsidian, on your phone or on another Mac appear within about 6 seconds. If a note changed elsewhere while you were editing it, Folio never overwrites it: `:w!` keeps yours, `:e!` loads the other.
 - **Pictures.** An image you drop or paste is saved as a file in your notes (the attachment folder set in Obsidian, or `_Media`) and shown in the note. Pictures also work inside a sentence, a list or a table, as SVG, and from the web with `![](https://…)`. `![[name.png|300]]` sets the width; inside a table write `![[name.png\|300]]`, as in Obsidian. A web picture is downloaded from its site when you open the note, then kept on your Mac.
 - **Deleting is reversible.** Deleted notes go to the macOS Trash.
-- **Vim editing.** Counts (`3dd`), motions (`dw`, `cj`, `dG`), undo, and commands such as `:w`, `:q`, `:vsp`, `:move` and `:42`.
+- **Vim editing.** Counts (`3dd`), motions (`dw`, `cj`, `dG`), text objects (`ciw`, `di(`, ``ya` ``), undo, `zz` / `zt` / `zb`, and commands such as `:w`, `:q`, `:vsp`, `:move` and `:42`.
+- **VISUAL mode.** `v` or `V`, then move and press `d`, `c`, `y` or `p`; `J` / `K` move the lines. `Space` `w` and a mark wraps the selection: `(` `[` `{` `"` `'` `` ` ``, `b` bold, `i` italic, `h` highlight, `c` code block.
+- **Code in colour.** Fenced blocks are coloured for JavaScript/TypeScript, Python, shell, JSON, YAML, HTML, CSS, SQL, Go, Rust, Swift, C, Java and more, from the name after the backticks.
+- **Closes what you open.** Brackets, quotes and backticks come in pairs, and Enter after ```` ```js ```` adds the closing fence. `auto_pairs = off` in the settings turns it off.
 - **Six colour schemes.** `mocha`, `tokyonight`, `gruvbox`, `nord`, `rosepine` and `latte`; pick one with `:cs nord`.
 - **Your own keys.** Edit `~/.config/folio/keybindings.conf`, then press `⌘R`.
 

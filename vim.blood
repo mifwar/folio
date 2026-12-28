@@ -107,9 +107,14 @@ pub fn create_blank_note(mut s: App, pane: u64) {
     s.status = "created $title"
 }
 
-pub fn open_path_external(path: str) needs { std.sys.Process } {
+pub fn open_path_external(path: str) needs { std.sys.Process } { run_open([path.clone()]) }
+
+/// In the default text editor: most Macs have no app for `.conf` files.
+pub fn open_in_editor(path: str) needs { std.sys.Process } { run_open(["-t", path.clone()]) }
+
+priv fn run_open(move args: Vec<str>) needs { std.sys.Process } {
     let cmd = std.sys.command("open")
-    cmd.args.push(path.clone())
+    cmd.args = move args
     let _: Option<std.sys.Output> = try {
         .Some(std.sys.Process.run(cmd)?)
     } catch {
@@ -192,7 +197,7 @@ pub fn handle_ex_command(
     } else if raw_cmd == "help" || raw_cmd == "h" {
         s.show_help = true
     } else if raw_cmd == "keys" {
-        open_path_external(s.keys.path)
+        open_in_editor(s.keys.path)
         s.status = "opened ${s.keys.path}"
     } else if raw_cmd == "new" || raw_cmd == "enew" || raw_cmd == "tabe" {
         create_blank_note(mut s, 999)

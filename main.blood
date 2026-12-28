@@ -54,6 +54,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                     sh.on_close(Msg.Quit)
                     sh.on_quit(Msg.Quit)
                     sh.every("watch", std.time.seconds(3), Msg.Watch)
+                    // `z` alone is zen, once no `zz`, `zt` or `zb` can follow.
+                    if s.vim_pending == "z" { sh.every("zen", std.time.millis(50), Msg.ZoomIfAlone) }
                     if s.show_graph && s.graph.moving { sh.every("graph", std.time.millis(16), Msg.GraphTick) }
                     if has_autosave_work(s) { sh.every("autosave", std.time.seconds(2), Msg.AutoSave) }
                 },
@@ -85,7 +87,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                             // The open note is gone and another took its place: do not type into it.
                             s.vim_insert = false
                             cmds.focus(ui.Id.none())
-                            settle(mut s, was, path, false, mut cmds)
+                            settle(mut s, was, path, false, false, mut cmds)
                         }
                         return
                     }
@@ -96,8 +98,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                     if hits_hidden_note(s, msg) { return }
                     if act_on_selection(mut s, msg, mut cmds) { return }
                     let is_ed = msg is .Ed { .. }
+                    let keep_sel = is_ed || keeps_visual(msg)
                     update(mut s, move msg, mut cmds)
-                    settle(mut s, was, path, is_ed, mut cmds)
+                    settle(mut s, was, path, is_ed, keep_sel, mut cmds)
                 },
             ) {
                 Updates.init()
@@ -153,6 +156,8 @@ pub fn new_app(move vault: Vault, move home: str, move keys: KeyConfig, move boo
         editor_line: body_start(start_body),
         editor_col: 0,
         sel: .None,
+        visual: .Off,
+        z_at: 0,
         drag: .None,
         grab: .None,
         grab_link: "",
@@ -199,7 +204,7 @@ pub fn new_app(move vault: Vault, move home: str, move keys: KeyConfig, move boo
 }
 
 /// Keeps caret, scroll and focus coherent after any message, whichever handler ran.
-priv fn settle(mut s: App, was: (u64, u64, u64, u64), was_path: str, is_ed: bool, mut cmds: ui.Cmds<Msg>) {
+priv fn settle(mut s: App, was: (u64, u64, u64, u64), was_path: str, is_ed: bool, keep_sel: bool, mut cmds: ui.Cmds<Msg>) {
     let pid = active_pane_id(s)
     let ni = active_note_idx(s)
     if pid == was.0 && ni != was.1 && ni < s.vault.notes.len() && s.vault.notes[ni].rel_path != was_path {
@@ -222,8 +227,14 @@ priv fn settle(mut s: App, was: (u64, u64, u64, u64), was_path: str, is_ed: bool
     if !is_ed {
         s.link_on = false
         s.goal_x = -1.0
-        s.sel = .None
+        if !keep_sel { s.sel = .None }
     }
+    if s.sel is .None {
+        s.visual = .Off
+        // A click can drop the selection halfway through a command on it.
+        if s.vim_pending.starts_with(" ") || s.vim_pending == "i" || s.vim_pending == "a" { s.vim_pending = "" }
+    }
+    if s.vim_insert { s.vim_pending = "" }
     // Clicking a toolbar button takes keyboard focus; typing mode takes it back. Never after an
     // editor message: re-focusing mid-frame would drop the rest of a fast burst of typing.
     if !is_ed && s.vim_insert && s.focus == .Editor && !s.cmd_mode && !s.pick_open { cmds.focus(editor_id(s, pid)) }
@@ -373,6 +384,13 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
         }
         Msg.VimMotion { kind } => {
             handle_vim_motion(mut s, kind, mut cmds)
+        }
+        Msg.VimKey { ch } => { vim_key(mut s, ch, mut cmds) }
+        Msg.ZoomIfAlone => {
+            // Ticks keep their own time, so the first can come right after the key.
+            if s.vim_pending != "z" || std.perf.now_ns() - s.z_at < 400000000 { return }
+            s.vim_pending = ""
+            if s.keys.toggle_zoom == 'z' { s.zoomed = !s.zoomed }
         }
         Msg.VimOp { op } => {
             if op == 'g' {
@@ -861,7 +879,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             }
         }
         Msg.OpenKeyConfig => {
-            open_path_external(s.keys.path)
+            open_in_editor(s.keys.path)
             s.status = "opened ${s.keys.path}"
         }
         Msg.CheckUpdates => { Updates.check() }
