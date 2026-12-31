@@ -1,0 +1,98 @@
+namespace folio
+
+// The right-click menu of a folder in the file list.
+
+pub extern service Clicks {
+    /// Not 0 when the right button was pressed at this point of the window just now.
+    fn right(x: f32, y: f32) -> u32 = "folio_right_click"
+}
+
+pub enum FolderAct {
+    /// The mouse is over a folder in the file list, or "" for around its open menu. This is how a
+    /// right-click arrives; see native/images.m.
+    Over { folder: str, x: f32, y: f32 }
+    Close
+    Search { folder: str }
+    CopyPath { folder: str }
+    Reveal { folder: str }
+}
+
+/// True for the mouse moving over a folder, which must not disturb anything unless it is a right-click.
+pub fn over_folder(mut s: App, msg: Msg) -> bool needs { Clicks } {
+    let .Folder { act } = msg else { return false }
+    let .Over { folder, x, y } = act else { return false }
+    if Clicks.right(x, y) != 0u32 {
+        s.menu_open = false
+        s.trash_ask = ""
+        s.folder_menu = if folder.is_empty() { .None } else { .Some((folder.clone(), x, y)) }
+    }
+    true
+}
+
+pub fn apply_folder(mut s: App, move act: FolderAct, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process } {
+    match move act {
+        // `over_folder` took the first, and any message closes the menu.
+        .Over { .. } | .Close => {}
+        .Search { folder } => {
+            s.folder = move folder
+            s.query = ""
+            s.sidebar_row = 0
+            s.sidebar_scroll = 0
+            focus_search(mut s, mut cmds)
+        }
+        .CopyPath { folder } => {
+            let path = "${s.vault.root}/$folder"
+            clipboard_copy(path)
+            s.status = "copied $path"
+        }
+        .Reveal { folder } => reveal_in_finder("${s.vault.root}/$folder")
+    }
+}
+
+/// The right-click menu of a folder in the file list.
+pub fn draw_folder_menu(mut v: ui.View<Msg>, s: App, p: Palette) {
+    let .Some(at) = s.folder_menu else { return }
+    let st_scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
+    let st_card = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(p.mantle), border: .Some(p.surface1), border_w: 1.0,
+        radius: 10.0, pad: ui.Insets.all(6.0),
+    })
+    // Four rows, a line and the padding: near the bottom of the window it opens upwards.
+    let card_h: f32 = 133.0
+    let top = if at.2 + card_h + 8.0 > v.height() { at.2 - card_h } else { at.2 }
+    v.stack("fmenu", ui.Box { w: .Fill, h: .Fill, style: st_scrim }) { mut v =>
+        v.rect("back", ui.Box { w: .Fill, h: .Fill })
+        v.on_input { move e =>
+            match e.kind {
+                .Down { .. } => .Send(Msg.Folder { act: .Close })
+                .Move => .Send(Msg.Folder { act: .Over { folder: "", x: e.x, y: e.y } })
+                _ => .Pass
+            }
+        }
+        v.decorative()
+        v.col("mid", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.spacer("top", .Fixed { pt: 1.0 }, .Fixed { pt: top })
+            v.row("side", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.spacer("left", .Fixed { pt: at.1 }, .Fixed { pt: 1.0 })
+                v.col("card", ui.Box { w: .Fixed { pt: 170.0 }, h: .Hug, gap: 0.0, style: st_card }) { mut v =>
+                    v.describe_dialog()
+                    v.key(.Escape, ui.Mods {}, Msg.Folder { act: .Close })
+                    plain_row(mut v, p, "New note", Msg.Pick { act: .OpenNew { folder: at.0.clone() } })
+                    plain_row(mut v, p, "Search in folder", Msg.Folder { act: .Search { folder: at.0.clone() } })
+                    menu_line(mut v, p, "l1")
+                    plain_row(mut v, p, "Copy path", Msg.Folder { act: .CopyPath { folder: at.0.clone() } })
+                    plain_row(mut v, p, "Reveal in Finder", Msg.Folder { act: .Reveal { folder: at.0.clone() } })
+                }
+            }
+        }
+    }
+}
+
+priv fn plain_row(mut v: ui.View<Msg>, p: Palette, label: str, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(p.mantle), hover_bg: .Some(p.surface0), pressed_bg: .Some(p.surface1), radius: 6.0, pad: ui.Insets.xy(10.0, 0.0) })
+    let st_t = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(13.0, 0) })
+    v.row("m_$label", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.text("t", label, st_t)
+    }
+}

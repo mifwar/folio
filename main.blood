@@ -41,7 +41,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         let app = new_app(move vault, move home, move keys, move bookmarks, "")
         restore_session(mut app)
 
-        provide { ui.WindowHost, Updates, Pictures, Motion } {
+        provide { ui.WindowHost, Updates, Pictures, Motion, Clicks } {
             // `ui.app.run` exits without a word when the window closes; asking lets Quit save first.
             let win = ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1320.0, h: 840.0 }, close: .Ask } }
             let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -71,6 +71,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         s.graph_hover = note
                         return
                     }
+                    if over_folder(mut s, msg) { return }
                     if msg is .GraphTick {
                         step_graph(mut s.graph, Motion.reduced() != 0u32)
                         return
@@ -95,6 +96,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                     if !(msg is .TrashNote) { s.trash_ask = "" }
                     // Whatever was chosen, the menu is done.
                     if !(msg is .ToggleMenu) { s.menu_open = false }
+                    s.folder_menu = .None
                     if hits_hidden_note(s, msg) { return }
                     if act_on_selection(mut s, msg, mut cmds) { return }
                     let is_ed = msg is .Ed { .. }
@@ -164,6 +166,7 @@ pub fn new_app(move vault: Vault, move home: str, move keys: KeyConfig, move boo
         grab_cmd: false,
         links_right: false,
         menu_open: false,
+        folder_menu: .None,
         press_normal: false,
         link_on: false,
         link_sel: 0,
@@ -180,7 +183,7 @@ pub fn new_app(move vault: Vault, move home: str, move keys: KeyConfig, move boo
         pick_open: false,
         pick_q: "",
         pick_sel: 0,
-        pick_move: false,
+        pick_mode: .Notes,
         trash_ask: "",
         update_ready: "",
         recent: [start_idx],
@@ -767,13 +770,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
                 s.status = "filter cleared"
             }
         }
-        Msg.FocusSearch => {
-            s.zoomed = false
-            s.show_sidebar = true
-            s.focus = .Sidebar
-            s.vim_insert = true
-            cmds.focus(search_field_id())
-        }
+        Msg.FocusSearch => { focus_search(mut s, mut cmds) }
         Msg.SetFolder { folder } => {
             s.folder = move folder
             s.sidebar_row = 0
@@ -828,6 +825,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             s.status = if s.links_right { "links open at the right, ⌘-click opens here" } else { "links open here, ⌘-click opens at the right" }
         }
         Msg.ToggleMenu => { s.menu_open = !s.menu_open }
+        Msg.Folder { act } => { apply_folder(mut s, move act, mut cmds) }
         Msg.ToggleVim => {
             s.vim_mode = !s.vim_mode
             s.status = if s.vim_mode { "vim mode enabled" } else { "vim mode disabled" }

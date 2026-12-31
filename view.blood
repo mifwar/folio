@@ -169,6 +169,7 @@ fn draw(s: App, mut v: ui.View<Msg>) {
     v.stack("app", ui.Box.fill()) { mut v =>
         draw_shell(s, mut v)
         draw_menu(mut v, s, palette(s.theme))
+        draw_folder_menu(mut v, s, palette(s.theme))
         draw_switcher(mut v, s, palette(s.theme))
     }
 }
@@ -486,6 +487,11 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                                             v.text("fld_t_$i", truncate_crumb(plain_folder(row.label), 20), if is_cursor { st_fld_txt_sel } else { st_fld_txt })
                                         }
                                         v.text("fld_c_$i", "${row.count}", st_fld_cnt)
+                                    }
+                                    let dir = row.folder.clone()
+                                    v.on_input { move e =>
+                                        if e.kind is .Move { return .Send(Msg.Folder { act: .Over { folder: dir.clone(), x: e.rect.x + e.x, y: e.rect.y + e.y } }) }
+                                        .Pass
                                     }
                                 }
                             } else {

@@ -112,6 +112,8 @@ pub fn open_path_external(path: str) needs { std.sys.Process } { run_open([path.
 /// In the default text editor: most Macs have no app for `.conf` files.
 pub fn open_in_editor(path: str) needs { std.sys.Process } { run_open(["-t", path.clone()]) }
 
+pub fn reveal_in_finder(path: str) needs { std.sys.Process } { run_open(["-R", path.clone()]) }
+
 priv fn run_open(move args: Vec<str>) needs { std.sys.Process } {
     let cmd = std.sys.command("open")
     cmd.args = move args

@@ -72,6 +72,7 @@ pub enum Msg {
     OpenBacklink { idx: u64 }
     ToggleLinksRight
     ToggleMenu
+    Folder { act: FolderAct }
     Ed { pane: u64, right: bool, top: f32, act: EdAct }
     EnterInsert { after_new_line: bool }
     InsertLineAbove
@@ -173,6 +174,8 @@ pub struct App {
     /// Links open in the pane at the right; ⌘-click does the opposite.
     pub links_right: bool
     pub menu_open: bool
+    /// The folder whose right-click menu is open, and where.
+    pub folder_menu: Option<(str, f32, f32)>
     /// The last press began in NORMAL mode, so selecting keeps NORMAL and d/y/c act on it.
     pub press_normal: bool
     /// The `[[` list may show, and its selected row.
@@ -195,8 +198,7 @@ pub struct App {
     pub pick_open: bool
     pub pick_q: str
     pub pick_sel: u64
-    /// The switcher lists folders to move the open note to.
-    pub pick_move: bool
+    pub pick_mode: PickMode
     /// Path of the note a first ⇧⌘⌫ asked about.
     pub trash_ask: str
     /// Version waiting for folio to quit, or "".
@@ -223,6 +225,14 @@ pub struct App {
 
 priv fn search_field_id() -> ui.Id {
     ui.key("app").child("shell").child("workspace").child("sidebar").child("search")
+}
+
+pub fn focus_search(mut s: App, mut cmds: ui.Cmds<Msg>) {
+    s.zoomed = false
+    s.show_sidebar = true
+    s.focus = .Sidebar
+    s.vim_insert = true
+    cmds.focus(search_field_id())
 }
 
 priv fn cmd_field_id() -> ui.Id {
