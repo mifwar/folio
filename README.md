@@ -39,6 +39,7 @@ Click anywhere in a note and type. Only the line you are on shows its Markdown; 
 | See what else is in a note's folder | click the folder in the path above the note, or `-` in NORMAL mode (again for the folder above it) |
 | Only the note, nothing else (zen) | `⌃Z` |
 | New quick note | `⌘N` |
+| New note in a folder, search in it, copy its path, reveal it in Finder | right-click the folder |
 | Today's daily note | `⌃⇧T` |
 | Rename / move / delete the note | `F2` / `⇧⌘M` / `⇧⌘⌫` twice |
 | Preview, Split or Edit view | `⌘E` |

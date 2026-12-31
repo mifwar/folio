@@ -134,6 +134,25 @@ static BOOL drag_performed(id self, SEL cmd, id<NSDraggingInfo> info) {
     return dropped.count || promises.count;
 }
 
+// Blood does not report right-clicks on the Mac either. One is remembered here and announced as a
+// mouse move, which no control takes as a click; the view under it then asks `folio_right_click`.
+static NSPoint right_at;
+static NSTimeInterval right_time;
+
+static void right_down(NSView *self, SEL cmd, NSEvent *e) {
+    right_at = [self convertPoint:e.locationInWindow fromView:nil];
+    right_time = NSProcessInfo.processInfo.systemUptime;
+    [NSApp postEvent:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:e.locationInWindow modifierFlags:0 timestamp:e.timestamp
+                                    windowNumber:e.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0] atStart:NO];
+}
+
+// 1 when the right button was pressed at this point just now; only once for each press.
+uint32_t folio_right_click(float x, float y) {
+    if (fabs(right_at.x - x) > 1 || fabs(right_at.y - y) > 1 || NSProcessInfo.processInfo.systemUptime - right_time > 0.5) return 0;
+    right_time = 0;
+    return 1;
+}
+
 void folio_pictures_init(void) {
     static Class canvas;
     if (canvas) return;
@@ -145,6 +164,7 @@ void folio_pictures_init(void) {
         class_addMethod(canvas, @selector(draggingUpdated:), (IMP)drag_over, "Q@:@");
         class_addMethod(canvas, @selector(prepareForDragOperation:), (IMP)drag_prepared, "B@:@");
         class_addMethod(canvas, @selector(performDragOperation:), (IMP)drag_performed, "B@:@");
+        class_addMethod(canvas, @selector(rightMouseDown:), (IMP)right_down, "v@:@");
         [view registerForDraggedTypes:[@[ NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF ] arrayByAddingObjectsFromArray:NSFilePromiseReceiver.readableDraggedTypes]];
         return;
     }

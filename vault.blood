@@ -329,7 +329,7 @@ pub fn filter_notes(notes: [Note], query: str, folder_filter: str) -> Vec<u64> {
     let q = query.trim()
     let out: Vec<u64> = []
     for i in 0..notes.len() {
-        if !folder_filter.is_empty() && notes[i].folder != folder_filter { continue }
+        if !note_in_subtree(notes[i].rel_path, folder_filter) { continue }
         if q.is_empty() {
             out.push(i)
             continue

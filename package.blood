@@ -4,7 +4,7 @@ Package {
     entry: "folio.main"
     deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["folio_updates_init", "folio_check_updates", "folio_update_after_quit", "folio_pictures_init", "folio_paste_image", "folio_drop_image", "folio_load_image", "folio_reduce_motion"]
+        symbols: ["folio_updates_init", "folio_check_updates", "folio_update_after_quit", "folio_pictures_init", "folio_paste_image", "folio_drop_image", "folio_load_image", "folio_reduce_motion", "folio_right_click"]
         macos: Link { c_sources: ["native/updates.m", "native/images.m", "native/motion.m"], c_flags: ["-fobjc-arc"], frameworks: ["Cocoa", "ImageIO"] }
     }
 }
