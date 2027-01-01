@@ -1,0 +1,224 @@
+namespace folio
+
+// Making, renaming, moving and deleting whole folders.
+
+priv fn inside(path: str, dir: str) -> bool { path.len() > dir.len() && path.byte(dir.len()) == '/' && path.is_char_boundary(dir.len()) && eq_icase("${path[0..dir.len()]}", dir) }
+
+/// `path` after folder `from` became `to`.
+priv fn moved_path(path: str, from: str, to: str) -> str {
+    if path == from { to.clone() } else if note_in_subtree(path, from) { "$to${path[from.len()..path.len()]}" } else { path.clone() }
+}
+
+/// `body` with its links right after folder `from` became `to`, how many changed, and how many were
+/// left because several notes answer to them. Only links with a folder in them can be affected.
+/// `notes` are still at their old places.
+pub fn relink_folder(body: str, notes: [Note], from: str, to: str) -> (str, u64, u64) {
+    let unsure: u64 = 0
+    let r = edit_links(body, { raw, anchor, label =>
+        let name = link_name(raw)
+        if !name.contains("/") { return .None }
+        let near: Vec<u64> = []
+        let whole: Option<u64> = .None
+        for i in 0..notes.len() {
+            let k = names_note(name, notes[i])
+            if k == 2 { whole = .Some(i) }
+            if k == 1 { near.push(i) }
+        }
+        let new = if whole is .Some(i) { moved_path(notes[i].rel_path, from, to) }
+            else if near.len() == 0 {
+                // A picture or another file, by its place in the vault.
+                if !inside(name, from) { return .None }
+                return .Some("$to${name[from.len()..name.len()]}$anchor${link_tail(raw)}$label")
+            } else {
+                let hit = false
+                for i in near { if note_in_subtree(notes[i].rel_path, from) { hit = true } }
+                if !hit { return .None }
+                if near.len() > 1 { unsure += 1; return .None }
+                let at = moved_path(notes[near[0]].rel_path, from, to)
+                // The end of a path, and that end did not change.
+                if at.ends_with("/$name.md") { return .None }
+                at
+            }
+        if whole is .Some(i) && new == notes[i].rel_path { return .None }
+        .Some("${new[0..new.len() - 3]}${link_ext(raw)}$anchor${link_tail(raw)}$label")
+    })
+    (r.0, r.1, unsure)
+}
+
+priv fn notes_in(s: App, dir: str) -> u64 {
+    let n: u64 = 0
+    for x in s.vault.notes { if note_in_subtree(x.rel_path, dir) { n += 1 } }
+    n
+}
+
+/// What moving folder `dir` would touch, for the user to read before doing it.
+pub fn folder_cost(s: App, dir: str) -> str {
+    let links: u64 = 0
+    for n in s.vault.notes { if n.body.contains("[[") { links += relink_folder(n.body, s.vault.notes.view_of(), dir, "\n").1 } }
+    let m = "${notes_in(s, dir)} note(s) move"
+    if links > 0 { "$m, $links link(s) updated" } else { m }
+}
+
+/// Folder `dir` exists in the vault, whatever the case of its name.
+pub fn has_folder(s: App, dir: str) -> bool {
+    for d in folder_matches(s.vault, "") { if eq_icase(d, dir) { return true } }
+    false
+}
+
+pub fn make_folder(mut s: App, dir: str) needs { std.sys.Fs } {
+    let ok = try {
+        std.sys.Fs.make_dir_all("${s.vault.root}/$dir")?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !ok {
+        s.status = "could not create the folder \"$dir\""
+        return
+    }
+    for d in folders_above("$dir/") { push_unique_str(mut s.vault.dirs, d) }
+    s.vault.dirs.sort_by { a, b => cmp_str_asc(a, b) }
+    reveal_folder(mut s, dir)
+    s.status = "created folder $dir"
+}
+
+/// Renames or moves a folder with everything in it, and points links at the new place. The folder
+/// moves in one step, so it is never left half in each place. Never replaces another file or folder.
+pub fn relocate_folder(mut s: App, from: str, to: str, what: str) needs { std.sys.Fs } {
+    if from == to { return }
+    if new_note_rel("$to/x") is .None || inside(to, from) {
+        s.status = "cannot move a folder there"
+        return
+    }
+    if !save_all(mut s) { return }
+    reread_notes(mut s)
+    let changed: Vec<(u64, str)> = []
+    let links: u64 = 0
+    let unsure: u64 = 0
+    for i in 0..s.vault.notes.len() {
+        if !s.vault.notes[i].body.contains("[[") { continue }
+        let r = relink_folder(s.vault.notes[i].body, s.vault.notes.view_of(), from, to)
+        links += r.1
+        unsure += r.2
+        if r.1 > 0 { changed.push((i, r.0.clone())) }
+    }
+    let root = s.vault.root.clone()
+    let ok = try {
+        // The disk ignores case, so changing only the case finds the folder itself.
+        if !eq_icase(from, to) && std.sys.Fs.exists("$root/$to")? {
+            s.status = "\"$to\" already exists, nothing changed"
+            return
+        }
+        std.sys.Fs.rename("$root/$from", "$root/$to")?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !ok {
+        s.status = "could not move the folder on disk, nothing changed"
+        return
+    }
+
+    for i in 0..s.vault.notes.len() {
+        if !note_in_subtree(s.vault.notes[i].rel_path, from) { continue }
+        let rel = moved_path(s.vault.notes[i].rel_path, from, to)
+        s.vault.notes[i].abs_path = "$root/$rel"
+        s.vault.notes[i].folder = top_folder(rel)
+        s.vault.notes[i].rel_path = move rel
+    }
+    for i in 0..s.vault.dirs.len() { s.vault.dirs[i] = moved_path(s.vault.dirs[i], from, to) }
+    s.vault.dirs.sort_by { a, b => cmp_str_asc(a, b) }
+    let open: Set<str> = Set.new()
+    for d in s.expanded.items_view() { let _ = open.insert(moved_path(d, from, to)) }
+    s.expanded = move open
+    s.folder = moved_path(s.folder, from, to)
+
+    let failed: u64 = 0
+    for c in changed {
+        s.vault.notes[c.0].body = c.1.clone()
+        // Undoing past this point would bring the dead links back.
+        if s.undo_note == c.0 { s.undo_stack = [] }
+        let _ = s.dirty_notes.insert(c.0)
+        if !save_note(mut s, c.0, false) { failed += 1 }
+    }
+    resort_notes(mut s)
+    reveal_folder(mut s, to)
+    s.status = relink_report(what, links, changed.len(), unsure, failed)
+}
+
+/// Moves a folder and everything in it to the macOS Trash.
+pub fn trash_folder(mut s: App, dir: str) needs { std.sys.Fs, std.sys.Process } {
+    let n = notes_in(s, dir)
+    if n == s.vault.notes.len() {
+        s.status = "cannot delete the only notes"
+        return
+    }
+    // The Trash should get the latest text. A conflict stops here, for the user to settle first.
+    if !save_all(mut s) { return }
+    if !to_trash("${s.vault.root}/$dir") {
+        s.status = "could not move \"$dir\" to the Trash, nothing deleted"
+        return
+    }
+    forget_folder(mut s, dir)
+    s.status = "moved folder $dir and its $n note(s) to the Trash"
+}
+
+priv fn forget_folder(mut s: App, dir: str) {
+    if notes_in(s, dir) > 0 {
+        let gone: Set<u64> = Set.new()
+        for i in 0..s.vault.notes.len() { if note_in_subtree(s.vault.notes[i].rel_path, dir) { let _ = gone.insert(i) } }
+        drop_notes(mut s, { i => gone.contains(i) })
+    }
+    s.vault.dirs.retain { d => d != dir && !note_in_subtree(d, dir) }
+    if s.folder == dir || note_in_subtree(s.folder, dir) { s.folder = "" }
+    s.sidebar_row = 0
+}
+
+test "renaming a folder rewrites links that go through it, and nothing else" {
+    let ns = link_vault(["01 Project/Zen/Plan.md", "Home.md", "03 Res/Zen/Solo.md", "a/Plan.md"])
+    let to = "01 Project/Calm"
+    let r = relink_folder("[[01 Project/Zen/Plan|x]] [[Zen/Plan#Goals]] [[01 project/zen/plan.md]] ![[01 Project/Zen/pic.png|300]] [[Plan]] [[Zen/Solo]] [[a/Plan]] `[[Zen/Plan]]`", ns.view_of(), "01 Project/Zen", to)
+    assert(r.0 == "[[$to/Plan|x]] [[$to/Plan#Goals]] [[$to/Plan.md]] ![[$to/pic.png|300]] [[Plan]] [[Zen/Solo]] [[a/Plan]] `[[Zen/Plan]]`")
+    assert(r.1 == 4 && r.2 == 0)
+    // Still the end of its path after the folder around it changed.
+    assert(relink_folder("[[Zen/Plan]]", ns.view_of(), "01 Project", "Work").1 == 0)
+    assert(relink_folder("[[01 Projects/x.png]]", ns.view_of(), "01 Project", "Work").1 == 0)
+}
+
+test "a folder moves whole, is never put over another, and can be forgotten" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/v/a/b")?
+        std.sys.Fs.make_dir_all("/v/c")?
+        std.sys.write_text("/v/Home.md", "[[a/b/One]] [[Two]]")?
+        std.sys.write_text("/v/a/Two.md", "two")?
+        std.sys.write_text("/v/a/b/One.md", "one")?
+        std.sys.write_text("/v/a/b/pic.png", "p")?
+        let s = new_app(load_vault("/v"), "/h", load_key_config("/h"), [], "")
+        assert(s.vault.dirs == ["a", "a/b", "c"])
+        let rows = build_tree_rows(s.vault, "", "", s.expanded)
+        assert(rows[rows.len() - 1].folder == "c" && rows[rows.len() - 1].count == 0)
+
+        for i in 0..3 { if s.vault.notes[i].title == "Two" { s.panes[0].tabs = [i]; s.vault.notes[i].body = "two, mine"; let _ = s.dirty_notes.insert(i) } }
+        relocate_folder(mut s, "a", "c", "")
+        assert(std.sys.Fs.exists("/v/a/Two.md")? && s.status.contains("already exists"))
+        relocate_folder(mut s, "a", "a/b/a", "")
+        assert(std.sys.Fs.exists("/v/a/Two.md")?)
+
+        let _ = s.expanded.insert("a/b")
+        relocate_folder(mut s, "a", "c/a", "moved")
+        assert(!std.sys.Fs.exists("/v/a")? && std.sys.Fs.exists("/v/c/a/b/pic.png")?)
+        assert(std.sys.Fs.read_text("/v/c/a/Two.md")? == "two, mine" && std.sys.Fs.read_text("/v/Home.md")? == "[[c/a/b/One]] [[Two]]")
+        assert(s.vault.notes[active_note_idx(s)].rel_path == "c/a/Two.md" && s.expanded.contains("c/a/b") && s.vault.dirs == ["c", "c/a", "c/a/b"])
+        assert(s.vault.notes[active_note_idx(s)].abs_path == "/v/c/a/Two.md" && s.dirty_notes.len() == 0)
+
+        make_folder(mut s, "c/New/Deep")
+        assert(std.sys.Fs.exists("/v/c/New/Deep")? && has_folder(s, "c/new") && s.expanded.contains("c/New"))
+
+        // Notes are Home, c/a/Two and c/a/b/One, in path order; every tab of a deleted one closes.
+        assert(s.vault.notes[0].title == "Home")
+        s.panes[0].tabs = [1, 2, 0]
+        forget_folder(mut s, "c/a")
+        assert(s.panes[0].tabs.len() == 1)
+        assert(s.vault.notes.len() == 1 && s.vault.notes[active_note_idx(s)].title == "Home" && !has_folder(s, "c/a") && has_folder(s, "c/New"))
+    }
+}

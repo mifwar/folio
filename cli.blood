@@ -54,7 +54,8 @@ pub fn run_cli(args: Vec<str>, home: str, default_root: str) -> CliResult needs 
     // A folder that cannot be read may hold links: moving would break them, and checking would lie.
     let rels: Vec<str> = []
     let abss: Vec<str> = []
-    if !collect_md_paths(root, "", mut rels, mut abss) { return refuse("cannot read all of $root") }
+    let dirs: Vec<str> = []
+    if !collect_md_paths(root, "", mut rels, mut abss, mut dirs) { return refuse("cannot read all of $root") }
     let vault = load_vault(root)
     if args[0] == "check" { return cli_check(vault) }
     cli_mv(new_app(move vault, home.clone(), default_key_config(""), [], ""), rest[0], rest[1], dry)

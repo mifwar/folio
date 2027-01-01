@@ -259,7 +259,7 @@ pub fn handle_vim_motion(mut s: App, kind: u8, mut cmds: ui.Cmds<Msg>) {
             let next = ((cur + delta) % n + n) % n
             s.folder = folders.get_cloned(next.to_u64()) ?? ""
             s.sidebar_row = 0
-            s.sidebar_scroll = 0
+            s.sidebar_top = 0.0
             let f = filter_notes(s.vault.notes.view_of(), s.query, s.folder)
             if f.len() > 0 { push_history(mut s, f[0]) }
         }

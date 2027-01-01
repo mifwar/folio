@@ -103,8 +103,31 @@ pub fn relink(body: str, notes: [Note], idx: u64, new_rel: str) -> (str, u64, u6
     let clash = false
     for i in 0..notes.len() { if i != idx && eq_icase(notes[i].title, new_title) { clash = true } }
     let old = notes[idx].title
-    let done: u64 = 0
     let unsure: u64 = 0
+    let r = edit_links(body, { raw, anchor, label =>
+        let hit = link_hits(notes, idx, raw)
+        if hit == .Unsure { unsure += 1 }
+        if hit != .Yes { return .None }
+        let name = link_name(raw)
+        let bare = !name.contains("/")
+        // A plain name that another note already has would open that one: add the folder.
+        let full = bare && clash && !dir.is_empty()
+        let to = if full || (!bare && moved) { path.clone() } else if bare { new_title.clone() } else { "${dir_of_rel(name)}/$new_title" }
+        // Text that merely repeated the old name follows it; any other text is the user's.
+        let text = if label == "|$old" || (label.is_empty() && full) { "|$new_title" } else { label.clone() }
+        .Some("$to${link_ext(raw)}$anchor${link_tail(raw)}$text")
+    })
+    (r.0, r.1, unsure)
+}
+
+/// The `.md` and the `\` of a table's `\|` that a link was written with.
+priv fn link_ext(raw: str) -> str { if raw.trim().ends_with(".md") || raw.trim().ends_with(".md\\") { ".md" } else { "" } }
+priv fn link_tail(raw: str) -> str { if raw.trim().ends_with("\\") { "\\" } else { "" } }
+
+/// `body` with its links edited, and how many changed. `edit` gets a link's target, `#part` and `|text`,
+/// and returns what goes between the brackets, or none to leave it. Code is skipped.
+pub fn edit_links(body: str, edit: |str, str, str| -> Option<str>) -> (str, u64) {
+    let done: u64 = 0
     // Split on `\n` alone so Windows line endings survive in notes the user is not even looking at.
     let lines: Vec<str> = []
     for l in body.split("\n") { lines.push("$l") }
@@ -129,22 +152,7 @@ pub fn relink(body: str, notes: [Note], idx: u64, new_rel: str) -> (str, u64, u6
             let bar = find_in(ln, "|", a, close)
             let b = find_in(ln, "#", a, bar)
             i = close + 2
-            let raw: str = "${ln[a..b]}"
-            let hit = link_hits(notes, idx, raw)
-            if hit == .Unsure { unsure += 1 }
-            if hit != .Yes { continue }
-            let name = link_name(raw)
-            let tail = if raw.trim().ends_with("\\") { "\\" } else { "" }
-            let ext = if raw.trim().ends_with(".md") || raw.trim().ends_with(".md\\") { ".md" } else { "" }
-            let bare = !name.contains("/")
-            // A plain name that another note already has would open that one: add the folder.
-            let full = bare && clash && !dir.is_empty()
-            let to = if full || (!bare && moved) { path.clone() } else if bare { new_title.clone() } else { "${dir_of_rel(name)}/$new_title" }
-            let label = if bar < close {
-                // Text that merely repeated the old name follows it; any other text is the user's.
-                if ln[bar + 1..close] == old { "|$new_title" } else { "${ln[bar..close]}" }
-            } else if full { "|$new_title" } else { "" }
-            let link = "$to$ext${ln[b..bar]}$tail$label"
+            let .Some(link) = edit("${ln[a..b]}", "${ln[b..bar]}", "${ln[bar..close]}") else { continue }
             if ln[a..close] == link { continue }
             made = "$made${ln[from..a]}$link"
             from = close
@@ -152,7 +160,7 @@ pub fn relink(body: str, notes: [Note], idx: u64, new_rel: str) -> (str, u64, u6
         }
         out.push("$made${ln[from..ln.len()]}")
     }
-    (std.text.join(out, "\n"), done, unsure)
+    (std.text.join(out, "\n"), done)
 }
 
 /// Text shown after a rename or move: what happened to the links in the rest of the vault.
@@ -198,12 +206,8 @@ pub struct Moved {
     pub failed: Vec<str>
 }
 
-/// Gives a note a new path on disk and points every link at it. Never replaces another file.
-/// `dry`: only works out what would change.
-priv fn relocate(mut s: App, ni: u64, new_rel: str, what: str, dry: bool) -> Moved needs { std.sys.Fs } {
-    let res = Moved { done: false, changed: [], unsure: [], failed: [] }
-    if s.dirty_notes.contains(ni) && !save_note(mut s, ni, false) { return res }
-    // Links may have been added elsewhere since the vault was read.
+/// Takes in edits made elsewhere. Notes with unsaved edits are left alone.
+pub fn reread_notes(mut s: App) needs { std.sys.Fs } {
     for i in 0..s.vault.notes.len() {
         if s.dirty_notes.contains(i) { continue }
         if read_disk(s.vault.notes[i].abs_path) is .Text { text } && s.vault.notes[i].disk != .Some(text.clone()) {
@@ -213,6 +217,30 @@ priv fn relocate(mut s: App, ni: u64, new_rel: str, what: str, dry: bool) -> Mov
             if s.undo_note == i { s.undo_stack = [] }
         }
     }
+}
+
+/// Puts notes back in path order after some changed place, and everything that points at them.
+pub fn resort_notes(mut s: App) {
+    // The file tree relies on notes being in path order.
+    let rels: Vec<str> = []
+    for n in s.vault.notes { rels.push(n.rel_path.clone()) }
+    s.vault.notes.sort_by { a, b => cmp_str_asc(a.rel_path, b.rel_path) }
+    let at: Map<str, u64> = Map.new()
+    for i in 0..s.vault.notes.len() { at.insert(s.vault.notes[i].rel_path.clone(), i) }
+    let map: Vec<u64> = []
+    for r in rels { map.push(at.get_cloned(r) ?? 0) }
+    renumber(mut s, map)
+    all_backlinks(mut s.vault.notes)
+    clamp_caret(mut s)
+}
+
+/// Gives a note a new path on disk and points every link at it. Never replaces another file.
+/// `dry`: only works out what would change.
+priv fn relocate(mut s: App, ni: u64, new_rel: str, what: str, dry: bool) -> Moved needs { std.sys.Fs } {
+    let res = Moved { done: false, changed: [], unsure: [], failed: [] }
+    if s.dirty_notes.contains(ni) && !save_note(mut s, ni, false) { return res }
+    // Links may have been added elsewhere since the vault was read.
+    reread_notes(mut s)
     let new_title = title_from_rel(new_rel)
     let retitled = new_title != s.vault.notes[ni].title
     let changed: Vec<(u64, str)> = []
@@ -270,19 +298,22 @@ priv fn relocate(mut s: App, ni: u64, new_rel: str, what: str, dry: bool) -> Mov
         if !save_note(mut s, c.0, false) { res.failed.push(res.changed[k].clone()) }
     }
 
-    // The file tree relies on notes being in path order.
-    let rels: Vec<str> = []
-    for n in s.vault.notes { rels.push(n.rel_path.clone()) }
-    s.vault.notes.sort_by { a, b => cmp_str_asc(a.rel_path, b.rel_path) }
-    let at: Map<str, u64> = Map.new()
-    for i in 0..s.vault.notes.len() { at.insert(s.vault.notes[i].rel_path.clone(), i) }
-    let map: Vec<u64> = []
-    for r in rels { map.push(at.get_cloned(r) ?? 0) }
-    renumber(mut s, map)
-    all_backlinks(mut s.vault.notes)
-    clamp_caret(mut s)
+    resort_notes(mut s)
     s.status = relink_report(what, links, changed.len(), unsure, res.failed.len())
     res
+}
+
+/// Moves a file or folder to the macOS Trash. True once it is gone.
+pub fn to_trash(path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/trash")
+    std.sys.arg(mut cmd, path)
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        !std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false
+        std.sys.Nonzero { .. } => false
+    }
 }
 
 /// Asks once, then moves the open note's file to the macOS Trash. `sure`: do not ask.
@@ -304,17 +335,7 @@ pub fn trash_active_note(mut s: App, sure: bool) needs { std.sys.Fs, std.sys.Pro
     s.trash_ask = ""
     // The Trash should get the latest text. A conflict stops here, for the user to settle first.
     if s.dirty_notes.contains(ni) && !save_note(mut s, ni, false) { return }
-    let path = s.vault.notes[ni].abs_path.clone()
-    let cmd = std.sys.command("/usr/bin/trash")
-    std.sys.arg(mut cmd, path)
-    let ok = try {
-        let _ = std.sys.Process.run(cmd)?
-        !std.sys.Fs.exists(path)?
-    } catch {
-        std.sys.IoError { .. } => false
-        std.sys.Nonzero { .. } => false
-    }
-    if !ok {
+    if !to_trash(s.vault.notes[ni].abs_path) {
         s.status = "could not move \"$title\" to the Trash, nothing deleted"
         return
     }
@@ -322,32 +343,36 @@ pub fn trash_active_note(mut s: App, sure: bool) needs { std.sys.Fs, std.sys.Pro
     s.status = "moved \"$title\" to the Trash$linked"
 }
 
-/// Forgets note `ni`, whose file is gone. Its tabs close; a pane with no other tab shows the note
-/// open before it.
-priv fn drop_note(mut s: App, ni: u64) {
+/// Forgets note `ni`, whose file is gone.
+priv fn drop_note(mut s: App, ni: u64) { drop_notes(mut s, { i => i == ni }) }
+
+/// Forgets notes whose files are gone. Their tabs close; a pane with no other tab shows the note
+/// open before. At least one note must stay.
+pub fn drop_notes(mut s: App, gone: |u64| -> bool) {
     let next = find_note_by_title(s.vault.notes.view_of(), "Home") ?? 0
-    if next == ni { next = if ni == 0 { 1 } else { 0 } }
-    for r in s.recent { if r != ni { next = r } }
+    if gone(next) { for i in 0..s.vault.notes.len() { if !gone(i) { next = i; break } } }
+    for r in s.recent { if !gone(r) { next = r } }
     for pi in 0..s.panes.len() {
-        for k in 0..s.panes[pi].tabs.len() {
-            let ti = s.panes[pi].tabs.len() - 1 - k
-            if s.panes[pi].tabs[ti] == ni && s.panes[pi].tabs.len() > 1 {
-                close_tab_in_pane(mut s.panes[pi], ti)
-                break
-            }
+        // From the last tab back, so closing one does not shift those still to check.
+        let n = s.panes[pi].tabs.len()
+        for k in 0..n {
+            let ti = n - 1 - k
+            if gone(s.panes[pi].tabs[ti]) && s.panes[pi].tabs.len() > 1 { close_tab_in_pane(mut s.panes[pi], ti) }
         }
     }
     let map: Vec<u64> = []
     let left: Vec<Note> = []
     for i in 0..s.vault.notes.len() {
-        map.push(if i <= ni { i } else { i - 1 })
-        if i != ni { left.push(s.vault.notes[i].clone()) }
+        map.push(left.len())
+        if gone(i) {
+            let _ = s.dirty_notes.remove(i)
+            let _ = s.conflicts.remove(i)
+            if s.undo_note == i { s.undo_stack = [] }
+        } else { left.push(s.vault.notes[i].clone()) }
     }
-    map[ni] = if next < ni { next } else { next - 1 }
-    let _ = s.dirty_notes.remove(ni)
-    let _ = s.conflicts.remove(ni)
-    s.recent.retain { r => r != ni }
-    if s.undo_note == ni { s.undo_stack = [] }
+    let to = map[next]
+    for i in 0..map.len() { if gone(i) { map[i] = to } }
+    s.recent.retain { r => !gone(r) }
     s.vault.notes = move left
     renumber(mut s, map)
     all_backlinks(mut s.vault.notes)

@@ -1,0 +1,123 @@
+namespace folio
+
+// The file list in the sidebar.
+
+/// Height of every row: only the ones in view are drawn, so their places are worked out, not measured.
+const TREE_ROW: f32 = 28.0
+
+priv fn tree_limit(n: u64, vh: f32) -> f32 {
+    let over = n.to_f32() * TREE_ROW - vh
+    if over > 0.0 { over } else { 0.0 }
+}
+
+/// Where a list of `n` rows is scrolled to in a view `vh` tall, and the rows `first..end` in view.
+priv fn tree_window(n: u64, top: f32, follow: Option<u64>, vh: f32) -> (f32, u64, u64) {
+    let y = if follow is .Some(row) { keep_in_view(top, row.to_f32() * TREE_ROW, TREE_ROW, vh) } else { top }
+    let at = clamp_top(y, tree_limit(n, vh))
+    let first = (at / TREE_ROW).to_u64()
+    let end = ((at + vh) / TREE_ROW).to_u64() + 2
+    (at, first, if end < n { end } else { n })
+}
+
+test "the file list shows every row that fits and stops at its last one" {
+    assert(tree_window(10, 50.0, .None, 560.0) == (0.0, 0, 10))
+    assert(tree_window(100, 280.0, .None, 560.0) == (280.0, 10, 32))
+    assert(tree_window(100, 99999.0, .None, 560.0) == (2240.0, 80, 100))
+    // The selected row is brought into view, and no further.
+    assert(tree_window(100, 0.0, .Some(99), 560.0) == (2240.0, 80, 100) && tree_window(100, 2240.0, .Some(0), 560.0).0 == 0.0)
+}
+
+pub fn draw_tree(mut v: ui.View<Msg>, s: App, p: Palette, vh: f32) {
+    let rows = build_tree_rows(s.vault, s.query, s.folder, s.expanded)
+    let cur_ni = active_note_idx(s)
+    let st_folder = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        hover_bg: .Some(p.surface0),
+        radius: 6.0,
+        pad: ui.Insets.xy(8.0, 5.0),
+        animate: true,
+    })
+    let st_folder_sel = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        radius: 6.0,
+        pad: ui.Insets.xy(8.0, 5.0),
+        animate: true,
+    })
+    let st_fld_txt = v.style(ui.Style { color: .Some(p.subtext), font: ui.Font.sized(12.5, 1) })
+    let st_fld_txt_sel = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, 1) })
+    let st_fld_cnt = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO) })
+    let st_note_row = v.style(ui.Style {
+        bg: .Some(p.mantle),
+        hover_bg: .Some(p.surface0),
+        radius: 6.0,
+        pad: ui.Insets.xy(7.0, 4.0),
+        animate: true,
+    })
+    let st_note_row_sel = v.style(ui.Style {
+        bg: .Some(p.surface0),
+        radius: 6.0,
+        pad: ui.Insets.xy(7.0, 4.0),
+        animate: true,
+    })
+    let st_note_txt = v.style(ui.Style { color: .Some(p.subtext), font: ui.Font.sized(12.5, 0) })
+    let st_note_txt_sel = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, 1) })
+    let st_tree_line = v.style(ui.Style { bg: .Some(p.surface1) })
+    let n = rows.len()
+    let (top, first, end) = tree_window(n, s.sidebar_top, if s.sidebar_follow { .Some(s.sidebar_row) } else { .None }, vh)
+    let at = ui.ListAt { first: first, end: end, anchor: first, top: first.to_f32() * TREE_ROW - top, sticky: .None, count: n }
+    v.list("note_list", ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
+        for i in first..end {
+            let .Some(row) = rows.get_view(i) else { continue }
+            let is_cursor = i == s.sidebar_row
+            if row.is_folder {
+                let is_open = s.expanded.contains(row.folder) || (!s.folder.is_empty() && row.folder == s.folder)
+                let icon_name = if is_open { "folder-open" } else { "folder" }
+                let chev_name = if is_open { "caret-down" } else { "caret-right" }
+                let f_col = if is_cursor { p.lavender } else { p.overlay }
+                v.row("fldr_$i", ui.Box { w: .Fill, h: .Fixed { pt: TREE_ROW }, gap: 0.0, align: .Center }) { mut v =>
+                    for d in 0..row.depth {
+                        v.rect("fg_${i}_$d", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: TREE_ROW } })
+                        v.rect("fl_${i}_$d", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: TREE_ROW }, style: st_tree_line })
+                    }
+                    v.row("fld_$i", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, justify: .SpaceBetween, align: .Center, style: if is_cursor { st_folder_sel } else { st_folder } }) { mut v =>
+                        v.on_click(Msg.ToggleFolder { folder: row.folder.clone() })
+                        v.row("fld_l_$i", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                            ph_icon(mut v, s.home, "ic_ch_$i", chev_name, 9.0, p.overlay)
+                            ph_icon(mut v, s.home, "ic_fld_$i", icon_name, 12.5, f_col)
+                            v.text("fld_t_$i", truncate_crumb(plain_folder(row.label), 20), if is_cursor { st_fld_txt_sel } else { st_fld_txt })
+                        }
+                        v.text("fld_c_$i", "${row.count}", st_fld_cnt)
+                    }
+                    let dir = row.folder.clone()
+                    v.on_input { move e =>
+                        if e.kind is .Move { return .Send(Msg.Folder { act: .Over { folder: dir.clone(), x: e.rect.x + e.x, y: e.rect.y + e.y } }) }
+                        .Pass
+                    }
+                }
+            } else {
+                let ni = row.note_idx
+                let .Some(note) = s.vault.notes.get_view(ni) else { continue }
+                let is_sel = ni == cur_ni || is_cursor
+                let f_col = if is_sel { p.lavender } else { p.overlay }
+                v.row("tr_$ni", ui.Box { w: .Fill, h: .Fixed { pt: TREE_ROW }, gap: 0.0, align: .Center }) { mut v =>
+                    for d in 0..row.depth {
+                        v.rect("tp_${ni}_$d", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: TREE_ROW } })
+                        v.rect("tl_${ni}_$d", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: TREE_ROW }, style: st_tree_line })
+                    }
+                    if row.depth > 0 { v.rect("tg_$ni", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: TREE_ROW } }) }
+                    v.row("n_$ni", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, style: if is_sel { st_note_row_sel } else { st_note_row } }) { mut v =>
+                        v.on_click(Msg.SelectNote { idx: ni })
+                        ph_icon(mut v, s.home, "ic_fn_$ni", "file-text", 12.0, f_col)
+                        v.text("nt_$ni", truncate_crumb(note.title, 24), if is_sel { st_note_txt_sel } else { st_note_txt })
+                    }
+                }
+            }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dx: _, dy, precise: _ } => .Send(Msg.ScrollTree { top: clamp_top(top + dy, tree_limit(n, e.rect.h)) })
+            _ => .Pass
+        }
+    }
+}
