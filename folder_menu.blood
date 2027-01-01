@@ -7,39 +7,66 @@ pub extern service Clicks {
     fn right(x: f32, y: f32) -> u32 = "folio_right_click"
 }
 
+/// The open menu: its folder and where it was clicked. `sure`: it asks before deleting.
+pub struct FolderMenu {
+    pub folder: str
+    pub x: f32
+    pub y: f32
+    pub sure: bool
+}
+
 pub enum FolderAct {
     /// The mouse is over a folder in the file list, or "" for around its open menu. This is how a
     /// right-click arrives; see native/images.m.
     Over { folder: str, x: f32, y: f32 }
     Close
     Search { folder: str }
+    Rename { folder: str }
+    MoveInto { folder: str }
+    /// Shows what would be deleted; `Delete` does it.
+    AskDelete
+    Delete { folder: str }
     CopyPath { folder: str }
     Reveal { folder: str }
 }
 
-/// True for the mouse moving over a folder, which must not disturb anything unless it is a right-click.
-pub fn over_folder(mut s: App, msg: Msg) -> bool needs { Clicks } {
+/// True for what only opens or changes the menu, which must not disturb anything else: the mouse
+/// moving over a folder is not even seen unless it is a right-click.
+pub fn stays_in_menu(mut s: App, msg: Msg) -> bool needs { Clicks } {
     let .Folder { act } = msg else { return false }
+    if act is .AskDelete {
+        if s.folder_menu is .Some(m) { s.folder_menu = .Some(FolderMenu { sure: true, ..m.clone() }) }
+        return true
+    }
     let .Over { folder, x, y } = act else { return false }
     if Clicks.right(x, y) != 0u32 {
         s.menu_open = false
         s.trash_ask = ""
-        s.folder_menu = if folder.is_empty() { .None } else { .Some((folder.clone(), x, y)) }
+        s.folder_menu = if folder.is_empty() { .None } else { .Some(FolderMenu { folder: folder.clone(), x: x, y: y, sure: false }) }
     }
     true
 }
 
-pub fn apply_folder(mut s: App, move act: FolderAct, mut cmds: ui.Cmds<Msg>) needs { std.sys.Process } {
+pub fn apply_folder(mut s: App, move act: FolderAct, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
     match move act {
-        // `over_folder` took the first, and any message closes the menu.
-        .Over { .. } | .Close => {}
+        // `stays_in_menu` took the first two, and any other message closes the menu.
+        .Over { .. } | .AskDelete | .Close => {}
         .Search { folder } => {
             s.folder = move folder
             s.query = ""
             s.sidebar_row = 0
-            s.sidebar_scroll = 0
+            s.sidebar_top = 0.0
             focus_search(mut s, mut cmds)
         }
+        .Rename { folder } => {
+            let cost = folder_cost(s, folder)
+            apply_pick(mut s, .Ask { mode: .RenameFolder { folder: move folder, cost: move cost } }, mut cmds)
+        }
+        .MoveInto { folder } => {
+            let cost = folder_cost(s, folder)
+            apply_pick(mut s, .Ask { mode: .MoveFolder { folder: move folder, cost: move cost } }, mut cmds)
+        }
+        .Delete { folder } => trash_folder(mut s, folder)
         .CopyPath { folder } => {
             let path = "${s.vault.root}/$folder"
             clipboard_copy(path)
@@ -51,15 +78,15 @@ pub fn apply_folder(mut s: App, move act: FolderAct, mut cmds: ui.Cmds<Msg>) nee
 
 /// The right-click menu of a folder in the file list.
 pub fn draw_folder_menu(mut v: ui.View<Msg>, s: App, p: Palette) {
-    let .Some(at) = s.folder_menu else { return }
+    let .Some(m) = s.folder_menu else { return }
     let st_scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
     let st_card = v.style(ui.Style {
         overlay: true, blocks_input: true, bg: .Some(p.mantle), border: .Some(p.surface1), border_w: 1.0,
         radius: 10.0, pad: ui.Insets.all(6.0),
     })
-    // Four rows, a line and the padding: near the bottom of the window it opens upwards.
-    let card_h: f32 = 133.0
-    let top = if at.2 + card_h + 8.0 > v.height() { at.2 - card_h } else { at.2 }
+    // Rows of 28, lines of 9 and the padding: near the bottom of the window it opens upwards.
+    let card_h: f32 = if m.sure { 120.0 } else { 263.0 }
+    let top = if m.y + card_h + 8.0 <= v.height() { m.y } else if m.y > card_h { m.y - card_h } else { 0.0 }
     v.stack("fmenu", ui.Box { w: .Fill, h: .Fill, style: st_scrim }) { mut v =>
         v.rect("back", ui.Box { w: .Fill, h: .Fill })
         v.on_input { move e =>
@@ -73,15 +100,30 @@ pub fn draw_folder_menu(mut v: ui.View<Msg>, s: App, p: Palette) {
         v.col("mid", ui.Box { w: .Fill, h: .Hug }) { mut v =>
             v.spacer("top", .Fixed { pt: 1.0 }, .Fixed { pt: top })
             v.row("side", ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                v.spacer("left", .Fixed { pt: at.1 }, .Fixed { pt: 1.0 })
-                v.col("card", ui.Box { w: .Fixed { pt: 170.0 }, h: .Hug, gap: 0.0, style: st_card }) { mut v =>
+                v.spacer("left", .Fixed { pt: m.x }, .Fixed { pt: 1.0 })
+                v.col("card", ui.Box { w: if m.sure { ui.Sizing.Fixed { pt: 270.0 } } else { ui.Sizing.Fixed { pt: 170.0 } }, h: .Hug, gap: 0.0, style: st_card }) { mut v =>
                     v.describe_dialog()
                     v.key(.Escape, ui.Mods {}, Msg.Folder { act: .Close })
-                    plain_row(mut v, p, "New note", Msg.Pick { act: .OpenNew { folder: at.0.clone() } })
-                    plain_row(mut v, p, "Search in folder", Msg.Folder { act: .Search { folder: at.0.clone() } })
+                    if m.sure {
+                        let st_ask = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(13.0, 1), pad: ui.Insets.xy(10.0, 4.0) })
+                        let st_all = v.style(ui.Style { color: .Some(p.subtext), font: ui.Font.sized(12.0, 0), pad: ui.Insets.xy(10.0, 2.0) })
+                        v.text_box("ask", "Delete ${plain_folder(base_of_path(m.folder))}?", .Fill, .Fixed { pt: 26.0 }, st_ask)
+                        v.text_box("all", "Everything in it goes too: ${notes_in(s, m.folder)} note(s)", .Fill, .Fixed { pt: 26.0 }, st_all)
+                        plain_row(mut v, p, "Move to Trash", Msg.Folder { act: .Delete { folder: m.folder.clone() } })
+                        plain_row(mut v, p, "Cancel", Msg.Folder { act: .Close })
+                        return
+                    }
+                    plain_row(mut v, p, "New note", Msg.Pick { act: .Ask { mode: .NewIn { folder: m.folder.clone() } } })
+                    plain_row(mut v, p, "New folder", Msg.Pick { act: .Ask { mode: .NewFolder { folder: m.folder.clone() } } })
+                    plain_row(mut v, p, "Search in folder", Msg.Folder { act: .Search { folder: m.folder.clone() } })
                     menu_line(mut v, p, "l1")
-                    plain_row(mut v, p, "Copy path", Msg.Folder { act: .CopyPath { folder: at.0.clone() } })
-                    plain_row(mut v, p, "Reveal in Finder", Msg.Folder { act: .Reveal { folder: at.0.clone() } })
+                    plain_row(mut v, p, "Rename...", Msg.Folder { act: .Rename { folder: m.folder.clone() } })
+                    plain_row(mut v, p, "Move to...", Msg.Folder { act: .MoveInto { folder: m.folder.clone() } })
+                    menu_line(mut v, p, "l2")
+                    plain_row(mut v, p, "Copy path", Msg.Folder { act: .CopyPath { folder: m.folder.clone() } })
+                    plain_row(mut v, p, "Reveal in Finder", Msg.Folder { act: .Reveal { folder: m.folder.clone() } })
+                    menu_line(mut v, p, "l3")
+                    plain_row(mut v, p, "Delete...", Msg.Folder { act: .AskDelete })
                 }
             }
         }

@@ -5,21 +5,26 @@ namespace folio
 priv const SHOWN: u64 = 12
 priv const NEW_NOTE_DIR: str = "00 Quick Notes"
 
-/// What the switcher is asking for.
+/// What the switcher is asking for. `cost` tells what moving the folder would touch.
 pub enum PickMode {
     Notes
     /// A folder to move the open note to.
     MoveTo
     /// The name of a new note in `folder`.
     NewIn { folder: str }
+    /// The name of a new folder in `folder`.
+    NewFolder { folder: str }
+    RenameFolder { folder: str, cost: str }
+    /// A folder to move `folder` into.
+    MoveFolder { folder: str, cost: str }
 }
 
 pub enum PickAct {
     Open
     /// The same list, showing folders to move the open note to.
     OpenMove
-    /// Only asks for the name of a new note in `folder`.
-    OpenNew { folder: str }
+    /// The same box, asking for something else.
+    Ask { mode: PickMode }
     Close
     Query { text: str }
     Step { delta: i64 }
@@ -112,18 +117,14 @@ pub fn folder_label(dir: str) -> str {
 }
 
 /// Folders matching `q`, best first; all of them in order when it is empty. "" is the top.
-pub fn folder_matches(notes: [Note], q_raw: str) -> Vec<str> {
+pub fn folder_matches(vault: Vault, q_raw: str) -> Vec<str> {
     let q = q_raw.trim()
     let dirs: Vec<str> = [""]
     let have: Set<str> = Set.new()
-    for i in 0..notes.len() {
-        // Parents too: a folder may hold only folders.
-        let d = dir_of_rel(notes[i].rel_path)
-        while !d.is_empty() && !have.contains(d) {
-            let _ = have.insert(d.clone())
-            dirs.push(d.clone())
-            d = dir_of_rel(d)
-        }
+    for d in vault.dirs { if have.insert(d.clone()) { dirs.push(d.clone()) } }
+    // A note just made or moved may be in a folder that was not there when the vault was read.
+    for n in vault.notes {
+        for d in folders_above(n.rel_path) { if have.insert(d.clone()) { dirs.push(d.clone()) } }
     }
     dirs.sort_by { a, b => cmp_str_asc(a, b) }
     if q.is_empty() { return dirs }
@@ -142,7 +143,7 @@ pub fn folder_matches(notes: [Note], q_raw: str) -> Vec<str> {
 priv fn folder_offer(s: App) -> Option<str> {
     let dir = s.pick_q.trim()
     let _ = new_note_rel("$dir/x")?
-    for d in folder_matches(s.vault.notes.view_of(), "") { if eq_icase(d, dir) { return .None } }
+    for d in folder_matches(s.vault, "") { if eq_icase(d, dir) { return .None } }
     .Some(dir)
 }
 
@@ -232,9 +233,10 @@ pub fn apply_pick(mut s: App, move act: PickAct, mut cmds: ui.Cmds<Msg>) needs {
             apply_pick(mut s, .Open, mut cmds)
             s.pick_mode = .MoveTo
         }
-        .OpenNew { folder } => {
+        .Ask { mode } => {
             apply_pick(mut s, .Open, mut cmds)
-            s.pick_mode = .NewIn { folder: move folder }
+            if mode is .RenameFolder { folder, .. } { s.pick_q = base_of_path(folder) }
+            s.pick_mode = move mode
         }
         .Close => close_pick(mut s, mut cmds)
         .Query { text } => {
@@ -246,20 +248,71 @@ pub fn apply_pick(mut s: App, move act: PickAct, mut cmds: ui.Cmds<Msg>) needs {
             if n == 0 { return }
             s.pick_sel = if delta > 0 { (s.pick_sel + 1) % n } else { (s.pick_sel + n - 1) % n }
         }
-        .Go { at, tab } => {
-            if s.pick_mode is .MoveTo { return move_picked(mut s, at ?? s.pick_sel, mut cmds) }
-            if s.pick_mode is .NewIn { .. } { return create_picked(mut s, mut cmds) }
-            let found = switch_matches(s.vault.notes.view_of(), s.recent, s.pick_q)
-            let k = at ?? s.pick_sel
-            if k < found.len() { open_picked(mut s, found[k], tab, mut cmds) } else { create_picked(mut s, mut cmds) }
+        .Go { at, tab } => match s.pick_mode {
+            .Notes => {
+                let found = switch_matches(s.vault.notes.view_of(), s.recent, s.pick_q)
+                let k = at ?? s.pick_sel
+                if k < found.len() { open_picked(mut s, found[k], tab, mut cmds) } else { create_picked(mut s, mut cmds) }
+            }
+            .MoveTo => move_picked(mut s, at ?? s.pick_sel, mut cmds)
+            .NewIn { .. } => create_picked(mut s, mut cmds)
+            .NewFolder { .. } | .RenameFolder { .. } | .MoveFolder { .. } => folder_picked(mut s, at ?? s.pick_sel, mut cmds)
         }
-        .Create => if s.pick_mode is .MoveTo { move_picked(mut s, SHOWN * 1000000, mut cmds) } else { create_picked(mut s, mut cmds) }
+        .Create => match s.pick_mode {
+            .MoveTo => move_picked(mut s, SHOWN * 1000000, mut cmds)
+            .Notes | .NewIn { .. } => create_picked(mut s, mut cmds)
+            _ => folder_picked(mut s, s.pick_sel, mut cmds)
+        }
+    }
+}
+
+/// Folders that `folder` can move into: not itself, one inside it, or the one it is in.
+priv fn move_targets(s: App, folder: str) -> Vec<str> {
+    let out = folder_matches(s.vault, s.pick_q)
+    out.retain { d => d != folder && !note_in_subtree(d, folder) && d != dir_of_rel(folder) }
+    out
+}
+
+/// The path that the box asks to give a folder; none when it cannot be used or is taken.
+priv fn folder_answer(s: App, k: u64) -> Option<str> {
+    let q = s.pick_q.trim()
+    let to = match s.pick_mode {
+        .NewFolder { folder } => "$folder/$q"
+        .RenameFolder { folder, .. } => {
+            if q.contains("/") { return .None }
+            let up = dir_of_rel(folder)
+            if up.is_empty() { q.clone() } else { "$up/$q" }
+        }
+        .MoveFolder { folder, .. } => {
+            let found = move_targets(s, folder)
+            if k >= found.len() { return .None }
+            if found[k].is_empty() { base_of_path(folder) } else { "${found[k]}/${base_of_path(folder)}" }
+        }
+        _ => return .None
+    }
+    let _ = new_note_rel("$to/x")?
+    // Changing only the case of a folder's own name is fine.
+    let own = if s.pick_mode is .RenameFolder { folder, .. } { folder != to && eq_icase(folder, to) } else { false }
+    if has_folder(s, to) && !own { .None } else { .Some(to) }
+}
+
+priv fn folder_picked(mut s: App, k: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let .Some(to) = folder_answer(s, k) else {
+        s.status = "a folder with that name is already there, or the name cannot be used"
+        return
+    }
+    let mode = s.pick_mode.clone()
+    close_pick(mut s, mut cmds)
+    match mode {
+        .RenameFolder { folder, .. } => relocate_folder(mut s, folder, to, "renamed to ${base_of_path(to)}")
+        .MoveFolder { folder, .. } => relocate_folder(mut s, folder, to, "moved to ${folder_label(dir_of_rel(to))}")
+        _ => make_folder(mut s, to)
     }
 }
 
 /// Moves the open note to folder row `k`; past the last one is the folder the Create row offers.
 priv fn move_picked(mut s: App, k: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
-    let found = folder_matches(s.vault.notes.view_of(), s.pick_q)
+    let found = folder_matches(s.vault, s.pick_q)
     let to: Option<str> = if k < found.len() { .Some(found[k].clone()) } else { folder_offer(s) }
     let .Some(dir) = to else {
         s.status = "cannot use that folder name"
@@ -269,22 +322,27 @@ priv fn move_picked(mut s: App, k: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.
     move_active_note(mut s, dir)
 }
 
+priv fn folder_row(d: str) -> (str, str) { (if d.is_empty() { folder_label(d) } else { base_of_path(d) }, dir_of_rel(d)) }
+
 /// Rows on show: a name and, dimmed, where it is.
 priv fn pick_rows(s: App) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
-    if s.pick_mode is .MoveTo {
-        for d in folder_matches(s.vault.notes.view_of(), s.pick_q) {
-            out.push((if d.is_empty() { folder_label(d) } else { base_of_path(d) }, dir_of_rel(d)))
+    match s.pick_mode {
+        .Notes => {
+            for i in switch_matches(s.vault.notes.view_of(), s.recent, s.pick_q) {
+                out.push((s.vault.notes[i].title.clone(), dir_of_rel(s.vault.notes[i].rel_path)))
+            }
+            if create_offer(s) is .Some(rel) { out.push(("Create \"${title_from_rel(rel)}\"", dir_of_rel(rel))) }
         }
-        if folder_offer(s) is .Some(d) { out.push(("Create folder \"$d\"", "")) }
-        return out
-    }
-    if s.pick_mode is .Notes {
-        for i in switch_matches(s.vault.notes.view_of(), s.recent, s.pick_q) {
-            out.push((s.vault.notes[i].title.clone(), dir_of_rel(s.vault.notes[i].rel_path)))
+        .NewIn { .. } => { if create_offer(s) is .Some(rel) { out.push(("Create \"${title_from_rel(rel)}\"", dir_of_rel(rel))) } }
+        .MoveTo => {
+            for d in folder_matches(s.vault, s.pick_q) { out.push(folder_row(d)) }
+            if folder_offer(s) is .Some(d) { out.push(("Create folder \"$d\"", "")) }
         }
+        .NewFolder { .. } => { if folder_answer(s, 0) is .Some(to) { out.push(("Create folder \"${base_of_path(to)}\"", dir_of_rel(to))) } }
+        .RenameFolder { cost, .. } => { if folder_answer(s, 0) is .Some(to) { out.push(("Rename to \"${base_of_path(to)}\"", cost.clone())) } }
+        .MoveFolder { folder, .. } => { for d in move_targets(s, folder) { out.push(folder_row(d)) } }
     }
-    if create_offer(s) is .Some(rel) { out.push(("Create \"${title_from_rel(rel)}\"", dir_of_rel(rel))) }
     out
 }
 
@@ -304,16 +362,17 @@ pub fn draw_switcher(mut v: ui.View<Msg>, s: App, p: Palette) {
     let rows = pick_rows(s)
     let n = rows.len()
     let ni = active_note_idx(s)
+    let bad_name = if s.pick_q.trim().is_empty() { "Type a name" } else { "That name is taken or cannot be used" }
     let (ask, none, keys) = match s.pick_mode {
         .Notes => ("Find or create a note...", "No notes found", "↑↓ choose  ·  ↵ open  ·  ⌘↵ new tab  ·  ⇧↵ create  ·  esc close")
         .MoveTo => (
             if ni < s.vault.notes.len() { "Move \"${s.vault.notes[ni].title}\" to folder..." } else { "Move to folder..." },
             "No folders found", "↑↓ choose  ·  ↵ move here  ·  ⇧↵ create the typed folder  ·  esc close",
         )
-        .NewIn { folder } => (
-            "Name of the new note in ${plain_folder(base_of_path(folder))}...",
-            if s.pick_q.trim().is_empty() { "Type a name" } else { "That name is taken or cannot be used" }, "↵ create  ·  esc close",
-        )
+        .NewIn { folder } => ("Name of the new note in ${plain_folder(base_of_path(folder))}...", bad_name, "↵ create  ·  esc close")
+        .NewFolder { folder } => ("Name of the new folder in ${plain_folder(base_of_path(folder))}...", bad_name, "↵ create  ·  esc close")
+        .RenameFolder { folder, .. } => ("New name for ${base_of_path(folder)}...", bad_name, "↵ rename  ·  esc close")
+        .MoveFolder { folder, cost } => ("Move ${plain_folder(base_of_path(folder))} into...", "No folders found", "$cost  ·  ↑↓ choose  ·  ↵ move here  ·  esc close")
     }
     let first = if s.pick_sel >= SHOWN { s.pick_sel + 1 - SHOWN } else { 0 }
 
@@ -382,10 +441,10 @@ test "typed names become safe vault paths" {
 }
 
 test "folder list has parents and finds by name" {
-    let ns = link_vault(["Home.md", "a/b/x.md", "02 Areas/Tasks/y.md"])
-    let all = folder_matches(ns.view_of(), "")
+    let v = Vault { root: "", notes: link_vault(["Home.md", "a/b/x.md", "02 Areas/Tasks/y.md"]), dirs: ["a"] }
+    let all = folder_matches(v, "")
     assert(all.len() == 5 && all[0] == "" && all[1] == "02 Areas" && all[4] == "a/b")
-    assert(folder_matches(ns.view_of(), "task")[0] == "02 Areas/Tasks")
+    assert(folder_matches(v, "task")[0] == "02 Areas/Tasks")
 }
 
 test "a new note from a folder's menu goes into that folder" {

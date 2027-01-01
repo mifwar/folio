@@ -16,6 +16,8 @@ pub struct Note {
 pub struct Vault {
     pub root: str
     pub notes: Vec<Note>
+    /// Every folder on disk, in path order: some have no notes.
+    pub dirs: Vec<str>
 }
 
 priv fn ascii_lower_byte(b: u8) -> u8 {
@@ -230,12 +232,13 @@ priv fn cmp_str_asc(a: str, b: str) -> Ordering {
     .Equal
 }
 
-/// Every note's path. False when some folder could not be read, so the list may be short.
+/// Every note's and folder's path. False when some folder could not be read, so the list may be short.
 priv fn collect_md_paths(
     dir: str,
     rel_prefix: str,
     mut rels: Vec<str>,
     mut abss: Vec<str>,
+    mut dirs: Vec<str>,
 ) -> bool needs { std.sys.Fs } {
     let items = std.sys.Fs.list(dir) catch {
         std.sys.IoError { .. } => { return false }
@@ -249,7 +252,10 @@ priv fn collect_md_paths(
         let abs = "$dir/${it.name}"
         let rel = if rel_prefix.is_empty() { it.name.clone() } else { "$rel_prefix/${it.name}" }
         match it.kind {
-            .Dir => { if !collect_md_paths(abs, rel, mut rels, mut abss) { whole = false } }
+            .Dir => {
+                dirs.push(rel.clone())
+                if !collect_md_paths(abs, rel, mut rels, mut abss, mut dirs) { whole = false }
+            }
             .File => {
                 if it.name.ends_with(".md") {
                     rels.push(move rel)
@@ -288,7 +294,9 @@ priv fn title_from_rel(rel: str) -> str {
 pub fn load_vault(root: str) -> Vault needs { std.sys.Fs, std.tasks.Tasks } {
     let rels: Vec<str> = []
     let abss: Vec<str> = []
-    let _ = collect_md_paths(root, "", mut rels, mut abss)
+    let dirs: Vec<str> = []
+    let _ = collect_md_paths(root, "", mut rels, mut abss, mut dirs)
+    dirs.sort_by { a, b => cmp_str_asc(a, b) }
 
     let n = rels.len()
     let idxs: Vec<u64> = []
@@ -322,7 +330,7 @@ pub fn load_vault(root: str) -> Vault needs { std.sys.Fs, std.tasks.Tasks } {
 
     all_backlinks(mut notes)
 
-    Vault { root: root.clone(), notes: move notes }
+    Vault { root: root.clone(), notes: move notes, dirs: move dirs }
 }
 
 pub fn filter_notes(notes: [Note], query: str, folder_filter: str) -> Vec<u64> {
@@ -483,7 +491,8 @@ priv fn note_in_subtree(rel: str, folder: str) -> bool {
     rel.starts_with(prefix)
 }
 
-pub fn build_tree_rows(notes: [Note], query: str, folder_filter: str, expanded: Set<str>) -> Vec<TreeRow> {
+pub fn build_tree_rows(vault: Vault, query: str, folder_filter: str, expanded: Set<str>) -> Vec<TreeRow> {
+    let notes = vault.notes.view_of()
     let filtered = filter_notes(notes, query, folder_filter)
     let out: Vec<TreeRow> = []
     let q = query.trim()
@@ -549,14 +558,9 @@ pub fn build_tree_rows(notes: [Note], query: str, folder_filter: str, expanded: 
                 push_unique_str(mut child_dirs, sub)
             }
         }
+        for d in vault.dirs { if dir_of_rel(d) == cur_dir { push_unique_str(mut child_dirs, d) } }
+        child_dirs.sort_by { a, b => cmp_str_asc(a, b) }
 
-        // Emit direct notes at this folder level (or push child dirs in reverse order so they appear first!)
-        // Wait: to show child folders BEFORE direct notes, emit direct notes only if no child dirs?
-        // Actually in iterative DFS, pushing notes first and folders second pops folders first,
-        // so let's emit direct notes right after folders by emitting folders on stack and notes after?
-        // Even simpler: emit direct notes for root or emit child dirs first by pushing them in reverse
-        // after emitting direct notes — wait: in Obsidian, folders appear ABOVE direct notes in each dir!
-        // Let's push a marker or simply emit direct notes when cur_dir has them (or use a 2-kind stack!).
         for di in 0..direct_notes.len() {
             let ni = direct_notes[di]
             out.push(TreeRow {

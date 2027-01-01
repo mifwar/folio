@@ -71,7 +71,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
                         s.graph_hover = note
                         return
                     }
-                    if over_folder(mut s, msg) { return }
+                    if stays_in_menu(mut s, msg) { return }
+                    if msg is .ScrollTree { top } {
+                        // Scrolling the file list must not close or clear anything either.
+                        s.sidebar_top = top
+                        s.sidebar_follow = false
+                        return
+                    }
                     if msg is .GraphTick {
                         step_graph(mut s.graph, Motion.reduced() != 0u32)
                         return
@@ -188,7 +194,8 @@ pub fn new_app(move vault: Vault, move home: str, move keys: KeyConfig, move boo
         update_ready: "",
         recent: [start_idx],
         sidebar_row: 0,
-        sidebar_scroll: 0,
+        sidebar_top: 0.0,
+        sidebar_follow: false,
         expanded: Set.new(),
         insp_sel: 0,
         history: [start_idx],
@@ -404,10 +411,10 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
                     if s.focus == .Editor {
                         s.editor_line = 0
                     } else {
-                        let rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
+                        let rows = build_tree_rows(s.vault, s.query, s.folder, s.expanded)
                         if rows.len() > 0 {
                             s.sidebar_row = 0
-                            sync_tree_scroll(mut s, rows.len())
+                            s.sidebar_follow = true
                             if rows.get_view(0) is .Some(row) {
                                 if !row.is_folder { push_history(mut s, row.note_idx) }
                             }
@@ -623,12 +630,12 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
                 s.insp_sel = if next < 0 { 0 } else if next.to_u64() >= cnt_i { cnt_i - 1 } else { next.to_u64() }
                 return
             }
-            let rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
+            let rows = build_tree_rows(s.vault, s.query, s.folder, s.expanded)
             if rows.len() == 0 { return }
             let next = s.sidebar_row.to_i64() + step
             let clamped = if next < 0 { 0u64 } else if next.to_u64() >= rows.len() { rows.len() - 1 } else { next.to_u64() }
             s.sidebar_row = clamped
-            sync_tree_scroll(mut s, rows.len())
+            s.sidebar_follow = true
             let .Some(row) = rows.get_view(clamped) else { return }
             if !row.is_folder { push_history(mut s, row.note_idx) }
             s.status = ""
@@ -658,10 +665,10 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
                 clamp_caret(mut s)
                 return
             }
-            let rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
+            let rows = build_tree_rows(s.vault, s.query, s.folder, s.expanded)
             if rows.len() == 0 { return }
             s.sidebar_row = if bottom { rows.len() - 1 } else { 0 }
-            sync_tree_scroll(mut s, rows.len())
+            s.sidebar_follow = true
             let .Some(row) = rows.get_view(s.sidebar_row) else { return }
             if !row.is_folder { push_history(mut s, row.note_idx) }
         }
@@ -681,7 +688,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             if s.focus == .Sidebar {
                 s.vim_insert = false
                 cmds.focus(ui.Id.none())
-                let rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
+                let rows = build_tree_rows(s.vault, s.query, s.folder, s.expanded)
                 if s.sidebar_row < rows.len() {
                     let .Some(row) = rows.get_view(s.sidebar_row) else { return }
                     if row.is_folder {
@@ -745,7 +752,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             s.query = move text
             let f = filter_notes(s.vault.notes.view_of(), s.query, s.folder)
             s.sidebar_row = 0
-            s.sidebar_scroll = 0
+            s.sidebar_top = 0.0
             if f.len() > 0 { push_history(mut s, f[0]) }
         }
         Msg.EscapeAction => {
@@ -766,7 +773,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             } else if !s.query.is_empty() {
                 s.query = ""
                 s.sidebar_row = 0
-                s.sidebar_scroll = 0
+                s.sidebar_top = 0.0
                 s.status = "filter cleared"
             }
         }
@@ -774,7 +781,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
         Msg.SetFolder { folder } => {
             s.folder = move folder
             s.sidebar_row = 0
-            s.sidebar_scroll = 0
+            s.sidebar_top = 0.0
             let f = filter_notes(s.vault.notes.view_of(), s.query, s.folder)
             if f.len() > 0 { push_history(mut s, f[0]) }
         }
@@ -789,7 +796,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
             let next = ((cur + delta) % n + n) % n
             s.folder = folders.get_cloned(next.to_u64()) ?? ""
             s.sidebar_row = 0
-            s.sidebar_scroll = 0
+            s.sidebar_top = 0.0
             let f = filter_notes(s.vault.notes.view_of(), s.query, s.folder)
             if f.len() > 0 { push_history(mut s, f[0]) }
         }
@@ -897,7 +904,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
         }
         Msg.GraphHover { note } => { s.graph_hover = note }
         // Handled before this, like GraphHover from the mouse.
-        Msg.GraphTick => {}
+        Msg.GraphTick | .ScrollTree { .. } => {}
         Msg.GraphPress { x, y, note, at } => {
             s.graph_press = .Some((x, y))
             grab_dot(mut s.graph, note)
@@ -937,7 +944,7 @@ fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs,
         Msg.CollapseAllFolders => {
             s.expanded = Set.new()
             s.sidebar_row = 0
-            s.sidebar_scroll = 0
+            s.sidebar_top = 0.0
             s.status = "collapsed all folders"
         }
         Msg.OpenDailyNote => {

@@ -398,29 +398,15 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                         Msg.SetQuery { text: move q }
                     })
 
+                    // The window without the title and status bars, this column's padding and the search field.
+                    let list_h = v.height() - 142.0
                     if s.show_bookmarks {
                         v.button_styled("bm_off", "Bookmarks  ×", st_chip_sel, Msg.ToggleBookmarks)
                     } else if !s.folder.is_empty() {
+                        list_h -= 34.0
                         v.button_styled("f_off", "${plain_folder(s.folder)}  ×", st_chip_sel, Msg.SetFolder { folder: "" })
                     }
 
-                    let tree_rows = build_tree_rows(s.vault.notes.view_of(), s.query, s.folder, s.expanded)
-                    let st_folder = v.style(ui.Style {
-                        bg: .Some(p.mantle),
-                        hover_bg: .Some(p.surface0),
-                        radius: 6.0,
-                        pad: ui.Insets.xy(8.0, 5.0),
-                        animate: true,
-                    })
-                    let st_folder_sel = v.style(ui.Style {
-                        bg: .Some(p.surface0),
-                        radius: 6.0,
-                        pad: ui.Insets.xy(8.0, 5.0),
-                        animate: true,
-                    })
-                    let st_fld_txt = v.style(ui.Style { color: .Some(p.subtext), font: ui.Font.sized(12.5, 1) })
-                    let st_fld_txt_sel = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, 1) })
-                    let st_fld_cnt = v.style(ui.Style { color: .Some(p.overlay), font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO) })
                     let st_note_row = v.style(ui.Style {
                         bg: .Some(p.mantle),
                         hover_bg: .Some(p.surface0),
@@ -428,20 +414,7 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                         pad: ui.Insets.xy(7.0, 4.0),
                         animate: true,
                     })
-                    let st_note_row_sel = v.style(ui.Style {
-                        bg: .Some(p.surface0),
-                        radius: 6.0,
-                        pad: ui.Insets.xy(7.0, 4.0),
-                        animate: true,
-                    })
                     let st_note_txt = v.style(ui.Style { color: .Some(p.subtext), font: ui.Font.sized(12.5, 0) })
-                    let st_note_txt_sel = v.style(ui.Style { color: .Some(p.text), font: ui.Font.sized(12.5, 1) })
-                    let st_acc_clip = v.style(ui.Style { clip_children: true })
-                    let st_tree_line = v.style(ui.Style { bg: .Some(p.surface1) })
-                    let searching = !s.query.trim().is_empty()
-                    let acc_curve = ui.motion.Spring { duration: 0.24, bounce: 0.0 }
-                    let acc_tok = ui.motion.Token { enter: acc_curve, exit: acc_curve }
-
                     if s.show_bookmarks {
                         v.col("bm_list", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
                             if s.bookmarks.len() == 0 {
@@ -459,72 +432,7 @@ priv fn draw_shell(s: App, mut v: ui.View<Msg>) {
                             }
                         }
                     } else {
-                    v.col("note_list", ui.Box { w: .Fill, h: .Fill, gap: 1.0 }) { mut v =>
-                        let window: u64 = 18
-                        let start = if s.sidebar_scroll < tree_rows.len() { s.sidebar_scroll } else { 0 }
-                        let end = if start + window < tree_rows.len() { start + window } else { tree_rows.len() }
-                        if start > 0 {
-                            v.text("above_notes", "↑ $start above", st_meta)
-                        }
-                        for i in start..end {
-                            let .Some(row) = tree_rows.get_view(i) else { continue }
-                            let is_cursor = i == s.sidebar_row
-                            if row.is_folder {
-                                let is_open = s.expanded.contains(row.folder) || (!s.folder.is_empty() && row.folder == s.folder)
-                                let icon_name = if is_open { "folder-open" } else { "folder" }
-                                let chev_name = if is_open { "caret-down" } else { "caret-right" }
-                                let f_col = if is_cursor { p.lavender } else { p.overlay }
-                                v.row("fldr_$i", ui.Box { w: .Fill, h: .Fixed { pt: 27.0 }, gap: 0.0, align: .Center }) { mut v =>
-                                    for d in 0..row.depth {
-                                        v.rect("fg_${i}_$d", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 27.0 } })
-                                        v.rect("fl_${i}_$d", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 27.0 }, style: st_tree_line })
-                                    }
-                                    v.row("fld_$i", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, justify: .SpaceBetween, align: .Center, style: if is_cursor { st_folder_sel } else { st_folder } }) { mut v =>
-                                        v.on_click(Msg.ToggleFolder { folder: row.folder.clone() })
-                                        v.row("fld_l_$i", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
-                                            ph_icon(mut v, s.home, "ic_ch_$i", chev_name, 9.0, p.overlay)
-                                            ph_icon(mut v, s.home, "ic_fld_$i", icon_name, 12.5, f_col)
-                                            v.text("fld_t_$i", truncate_crumb(plain_folder(row.label), 20), if is_cursor { st_fld_txt_sel } else { st_fld_txt })
-                                        }
-                                        v.text("fld_c_$i", "${row.count}", st_fld_cnt)
-                                    }
-                                    let dir = row.folder.clone()
-                                    v.on_input { move e =>
-                                        if e.kind is .Move { return .Send(Msg.Folder { act: .Over { folder: dir.clone(), x: e.rect.x + e.x, y: e.rect.y + e.y } }) }
-                                        .Pass
-                                    }
-                                }
-                            } else {
-                                let ni = row.note_idx
-                                let .Some(note) = s.vault.notes.get_view(ni) else { continue }
-                                let is_sel = ni == cur_ni || is_cursor
-                                let f_col = if is_sel { p.lavender } else { p.overlay }
-                                if searching || row.depth == 0 {
-                                    v.row("n_$ni", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, style: if is_sel { st_note_row_sel } else { st_note_row } }) { mut v =>
-                                        v.on_click(Msg.SelectNote { idx: ni })
-                                        ph_icon(mut v, s.home, "ic_sn_$ni", "file-text", 12.0, f_col)
-                                        v.text("nt_$ni", truncate_crumb(note.title, 26), if is_sel { st_note_txt_sel } else { st_note_txt })
-                                    }
-                                } else {
-                                    v.row("tr_$ni", ui.Box { w: .Fill, h: .Fixed { pt: 27.0 }, gap: 0.0, align: .Center }) { mut v =>
-                                        for d in 0..row.depth {
-                                            v.rect("tp_${ni}_$d", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 27.0 } })
-                                            v.rect("tl_${ni}_$d", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 27.0 }, style: st_tree_line })
-                                        }
-                                        v.rect("tg_$ni", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 27.0 } })
-                                        v.row("n_$ni", ui.Box { w: .Fill, h: .Fixed { pt: 25.0 }, gap: 6.0, align: .Center, style: if is_sel { st_note_row_sel } else { st_note_row } }) { mut v =>
-                                            v.on_click(Msg.SelectNote { idx: ni })
-                                            ph_icon(mut v, s.home, "ic_fn_$ni", "file-text", 12.0, f_col)
-                                            v.text("nt_$ni", truncate_crumb(note.title, 24), if is_sel { st_note_txt_sel } else { st_note_txt })
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if end < tree_rows.len() {
-                            v.text("more_notes", "↓ ${tree_rows.len() - end} below", st_meta)
-                        }
-                    }
+                        draw_tree(mut v, s, p, list_h)
                     }
                 }
             }

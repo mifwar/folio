@@ -16,7 +16,10 @@ pub fn check_outside(mut s: App) needs { std.sys.Fs, std.tasks.Tasks } {
     if s.drag is .Some(_) { return }
     let rels: Vec<str> = []
     let abss: Vec<str> = []
-    let whole = collect_md_paths(s.vault.root, "", mut rels, mut abss)
+    let dirs: Vec<str> = []
+    let whole = collect_md_paths(s.vault.root, "", mut rels, mut abss, mut dirs)
+    dirs.sort_by { a, b => cmp_str_asc(a, b) }
+    if whole && dirs != s.vault.dirs { s.vault.dirs = move dirs }
     let stamps = std.tasks.par_map(abss.view_of(), { abs => file_stamp(abs) })
     let now: Map<str, FileStamp> = Map.new()
     for i in 0..rels.len() {
